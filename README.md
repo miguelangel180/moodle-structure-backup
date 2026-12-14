@@ -23,7 +23,7 @@ Este proyecto respalda cursos para reutilizar su estructura. No reemplaza un pla
 
 ## Requisitos
 
-- Moodle 4.2 o superior.
+- Moodle 4.2 o superior. Probado con Moodle 4.5 y 5.1, incluida la restauración de un respaldo de 5.1 con sus preguntas y sin participantes.
 - PHP CLI compatible con la versión de Moodle instalada y con sus mismas extensiones.
 - Acceso de lectura a Moodle y `moodledata`.
 - Acceso de escritura al directorio de respaldos.
@@ -197,7 +197,7 @@ Cada respaldo se escribe primero como `archivo.mbz.part` y solo se renombra a `.
 | Todas las preguntas de los bancos del curso (contexto del curso y de sus actividades) están en `questions.xml` | sí | sí |
 | Se extraen todos los archivos del `.mbz`, como en una restauración | no | sí |
 
-El banco de preguntas se incluye siempre (`questionbank=1`). Las preguntas de bancos compartidos (sistema o categoría) que usan los cuestionarios del curso también entran, por eso el respaldo puede tener más preguntas que el curso, nunca menos. Si faltan, con `REQUIRE_QUESTION_BANK=true` el curso falla; con `false` solo se advierte. La cantidad aparece en la columna `preguntas` del listado.
+El banco de preguntas se incluye siempre. En Moodle 4.x se activa el ajuste `questionbank=1`. En Moodle 5.0 o superior ese ajuste ya no existe: los bancos son actividades *Banco de preguntas* (`mod_qbank`) y bancos privados de cada cuestionario, y se incluyen con las actividades; el log lo indica una vez como ajuste que no existe en esa versión. Las preguntas de bancos compartidos (sistema o categoría) que usan los cuestionarios del curso también entran, por eso el respaldo puede tener más preguntas que el curso, nunca menos. Si faltan, con `REQUIRE_QUESTION_BANK=true` el curso falla; con `false` solo se advierte. La cantidad aparece en la columna `preguntas` del listado.
 
 Además, si el respaldo contiene menos actividades que el curso (por ejemplo, un plugin sin soporte de respaldo), se registra una advertencia en el log.
 

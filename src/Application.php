@@ -16,6 +16,9 @@ final class Application
     /** @var list<array{courseid:int, course:string, error:string}> final failures, listed at the end of the log */
     private array $failures = [];
 
+    /** @var array<string, true> optional backup settings already reported as unavailable */
+    private array $reportedSettings = [];
+
     /** Where this run writes its .mbz tree: BACKUP_ROOT or BACKUP_ROOT/<prefix>_<timestamp>. */
     private string $runRoot = '';
 
@@ -389,6 +392,14 @@ final class Application
             foreach ($pool->waitForAny() as $finished) {
                 $job = $finished['job'];
                 $result = $finished['result'];
+                foreach ((array) ($result['unavailable_settings'] ?? []) as $setting) {
+                    if (!isset($this->reportedSettings[(string) $setting])) {
+                        $this->reportedSettings[(string) $setting] = true;
+                        $logger->info('Ajuste de respaldo que no existe en esta versión de Moodle; se omite.', [
+                            'setting' => (string) $setting,
+                        ]);
+                    }
+                }
                 foreach ((array) ($result['log'] ?? []) as $entry) {
                     $logger->write((string) $entry['level'], (string) $entry['message'], (array) $entry['context']);
                 }

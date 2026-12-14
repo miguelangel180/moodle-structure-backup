@@ -86,6 +86,7 @@ try {
 
     $result = $service->backupCourse($course, $arguments['destination'], $arguments['hasgroups'] === '1');
     $writeResult([
+        'unavailable_settings' => $service->unavailableSettings(),
         'ok' => true,
         'path' => $result->path,
         'bytes' => $result->bytes,
@@ -98,6 +99,7 @@ try {
     exit(0);
 } catch (Throwable $exception) {
     $writeResult([
+        'unavailable_settings' => isset($service) ? $service->unavailableSettings() : [],
         'ok' => false,
         'error' => $exception->getMessage(),
         'trace' => $exception->getTraceAsString(),

@@ -9,6 +9,15 @@ use Throwable;
 
 final class BackupService
 {
+    /** @var list<string> optional settings this Moodle version does not have */
+    private array $unavailableSettings = [];
+
+    /** @return list<string> */
+    public function unavailableSettings(): array
+    {
+        return array_values(array_unique($this->unavailableSettings));
+    }
+
     public function __construct(
         private int $adminUserId,
         private int $fileMode,
@@ -53,7 +62,13 @@ final class BackupService
             $this->applySetting($plan, 'filters', 1, false);
             $this->applySetting($plan, 'permissions', 1, false);
             $this->applySetting($plan, 'badges', 1, false);
-            $this->applySetting($plan, 'questionbank', 1, $this->requireQuestionBank);
+            // Moodle 4.x has a root "questionbank" setting. Moodle 5.0+ removed it: question banks
+            // are mod_qbank activities (and quiz-private banks), included with activities=1.
+            // In both cases the verifier counts the questions in the .mbz afterwards.
+            $hasQuestionBankSetting = $this->findSetting($plan, 'questionbank') !== null;
+            if ($hasQuestionBankSetting) {
+                $this->applySetting($plan, 'questionbank', 1, $this->requireQuestionBank);
+            }
             $this->applySetting($plan, 'groups', 1, false);
             $this->applySetting($plan, 'competencies', 1, false);
             $this->applySetting($plan, 'customfield', 1, false);
@@ -85,7 +100,7 @@ final class BackupService
             ]);
             $this->assertNoUserData($effectiveSettings);
 
-            if ($this->requireQuestionBank
+            if ($this->requireQuestionBank && $hasQuestionBankSetting
                 && (!array_key_exists('questionbank', $effectiveSettings)
                     || (int) $effectiveSettings['questionbank'] !== 1)) {
                 throw new RuntimeException(
@@ -260,9 +275,8 @@ final class BackupService
             if ($required) {
                 throw new RuntimeException("La versión instalada de Moodle no expone el ajuste requerido: {$name}.");
             }
-            $this->logger->warning('Ajuste no disponible; se conserva el comportamiento de la versión instalada.', [
-                'setting' => $name,
-            ]);
+            // Reported once per run by the parent process, not once per course.
+            $this->unavailableSettings[] = $name;
             return;
         }
 
