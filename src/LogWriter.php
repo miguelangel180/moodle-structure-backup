@@ -6,7 +6,7 @@ namespace MoodleStructureBackup;
 
 use RuntimeException;
 
-final class LogWriter
+final class LogWriter implements Logger
 {
     /** @var resource */
     private $handle;
@@ -28,28 +28,39 @@ final class LogWriter
     /** @param array<string, scalar|null> $context */
     public function info(string $message, array $context = []): void
     {
-        $this->write('INFO', $message, $context);
+        $this->writeLine('INFO', $message, $context);
     }
 
     /** @param array<string, scalar|null> $context */
     public function warning(string $message, array $context = []): void
     {
-        $this->write('WARN', $message, $context);
+        $this->writeLine('WARN', $message, $context);
     }
 
     /** @param array<string, scalar|null> $context */
     public function error(string $message, array $context = []): void
     {
-        $this->write('ERROR', $message, $context);
+        $this->writeLine('ERROR', $message, $context);
+    }
+
+    /**
+     * Writes an entry produced by a worker process.
+     *
+     * @param array<string, scalar|null> $context
+     */
+    public function write(string $level, string $message, array $context = []): void
+    {
+        $level = in_array($level, ['INFO', 'WARN', 'ERROR'], true) ? $level : 'INFO';
+        $this->writeLine($level, $message, $context);
     }
 
     public function separator(string $title): void
     {
-        $this->write('INFO', str_repeat('=', 16) . " {$title} " . str_repeat('=', 16));
+        $this->writeLine('INFO', str_repeat('=', 16) . " {$title} " . str_repeat('=', 16));
     }
 
     /** @param array<string, scalar|null> $context */
-    private function write(string $level, string $message, array $context = []): void
+    private function writeLine(string $level, string $message, array $context = []): void
     {
         $suffix = '';
         if ($context !== []) {

@@ -18,19 +18,26 @@ $help = <<<'HELP'
 Respaldo masivo de la estructura de cursos Moodle 4.2+
 
 Uso:
-  php bin/backup_courses.php [--categoryid=ID] [--dry-run] [--env=/ruta/.env_respaldos]
+  php bin/backup_courses.php [--categoryid=ID] [--dry-run] [--resume] [--only-modified]
+                             [--parallel=N] [--env=/ruta/.env_respaldos]
 
 Opciones:
   --categoryid=ID   Respalda la categoría indicada y todas sus subcategorías.
                     Si se omite, procesa todos los cursos del sitio excepto SITEID.
-  --dry-run         Muestra y registra lo que se procesaría sin crear directorios de categorías ni .mbz.
+  --dry-run         Muestra y registra lo que se procesaría, y genera el listado de cursos,
+                    sin crear directorios de categorías ni .mbz.
+  --resume          Continúa una ejecución interrumpida: omite los cursos que ya terminó.
+  --only-modified   Omite los cursos sin cambios docentes desde su último respaldo correcto.
+  --parallel=N      Cursos simultáneos; reemplaza MAX_PARALLEL de la configuración.
   --env=RUTA        Usa otro archivo de configuración. Por defecto: .env_respaldos
   -h, --help        Muestra esta ayuda.
 
 Ejemplos:
   sudo -u www-data php bin/backup_courses.php --dry-run --categoryid=123
   sudo -u www-data php bin/backup_courses.php --categoryid=123
-  sudo -u www-data php bin/backup_courses.php
+  sudo -u www-data php bin/backup_courses.php --parallel=4
+  sudo -u www-data php bin/backup_courses.php --only-modified
+  sudo -u www-data php bin/backup_courses.php --resume
 
 HELP;
 
@@ -64,6 +71,9 @@ try {
     [$options, $unrecognized] = cli_get_params([
         'categoryid' => false,
         'dry-run' => false,
+        'resume' => false,
+        'only-modified' => false,
+        'parallel' => false,
         'env' => $envPath,
         'help' => false,
     ], [
@@ -83,9 +93,24 @@ try {
         $categoryId = (int) $rawCategoryId;
     }
 
+    $parallel = null;
+    if ($options['parallel'] !== false) {
+        $rawParallel = (string) $options['parallel'];
+        if (!ctype_digit($rawParallel) || (int) $rawParallel < 1 || (int) $rawParallel > 32) {
+            throw new InvalidArgumentException('--parallel debe ser un entero entre 1 y 32.');
+        }
+        $parallel = (int) $rawParallel;
+    }
+
     $moodleVersion = isset($CFG->version) ? (int) $CFG->version : 0;
-    $application = new Application($config, $DB, $moodleVersion);
-    exit($application->run($categoryId, (bool) $options['dry-run']));
+    $application = new Application($config, $DB, $moodleVersion, $projectRoot . '/bin/backup_worker.php');
+    exit($application->run(
+        $categoryId,
+        (bool) $options['dry-run'],
+        (bool) $options['resume'],
+        (bool) $options['only-modified'],
+        $parallel
+    ));
 } catch (Throwable $exception) {
     fwrite(STDERR, '[ERROR] ' . $exception->getMessage() . PHP_EOL);
     exit(1);

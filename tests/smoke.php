@@ -4,7 +4,9 @@
 declare(strict_types=1);
 
 use MoodleStructureBackup\CategoryPathPlanner;
+use MoodleStructureBackup\CourseListing;
 use MoodleStructureBackup\PathSanitizer;
+use MoodleStructureBackup\StateStore;
 
 require_once dirname(__DIR__) . '/autoload.php';
 
@@ -58,5 +60,44 @@ assertSameValue(
     $planner->relativePath(3),
     'Una categoría hermana duplicada recibe fecha y hora.'
 );
+
+$scratch = sys_get_temp_dir() . '/msb_smoke_' . getmypid();
+mkdir($scratch, 0700, true);
+
+// Listado: BOM, separador, varios profesores y celdas que parecen fórmulas.
+$listing = new CourseListing('/srv/backups/plataforma', ';');
+$listing->addCourse(
+    (object) ['id' => 10, 'shortname' => '=CMD()', 'fullname' => 'Teoría; "Comunicación"', 'visible' => 1],
+    'Facultad / Carrera',
+    '2026-2',
+    [
+        ['id' => '1700000001', 'name' => 'Ana Pérez', 'email' => 'ana@example.edu.ec'],
+        ['id' => '1700000002', 'name' => 'Luis Núñez', 'email' => 'luis@example.edu.ec'],
+    ]
+);
+$listing->update(10, CourseListing::STATUS_OK, ['file' => '/srv/backups/plataforma/Facultad/curso.mbz', 'bytes' => 42]);
+$listingPath = $scratch . '/listado.csv';
+$listing->write($listingPath, 0640);
+$csv = (string) file_get_contents($listingPath);
+assertSameValue("\xEF\xBB\xBF", substr($csv, 0, 3), 'El listado debe empezar con BOM UTF-8.');
+$lines = explode("\n", trim(substr($csv, 3)));
+$row = str_getcsv($lines[1], ';', '"', '');
+assertSameValue('RESPALDADO', $row[0], 'El estado debe actualizarse.');
+assertSameValue("'=CMD()", $row[2], 'Una celda que empieza con = no debe ejecutarse como fórmula.');
+assertSameValue('Teoría; "Comunicación"', $row[3], 'Separador y comillas deben quedar escapados.');
+assertSameValue('1700000001 | 1700000002', $row[7], 'Las cédulas de varios profesores van en orden.');
+assertSameValue('Facultad/curso.mbz', $row[10], 'La ruta del archivo es relativa a BACKUP_ROOT.');
+
+// Estado: éxito, reanudación y persistencia.
+$state = StateStore::open($scratch, 0640);
+$state->beginRun('20260101_000000', 5, []);
+$state->recordSuccess(10, 1000, '/x/curso.mbz', 42, 'abc');
+$reopened = StateStore::open($scratch, 0640);
+assertSameValue(42, $reopened->lastSuccess(10)['bytes'] ?? null, 'El estado debe guardar el último respaldo.');
+assertSameValue([10 => true], $reopened->resumableCourses(5), 'Con el mismo alcance se puede reanudar.');
+assertSameValue(null, $reopened->resumableCourses(null), 'Con otro alcance no se reanuda.');
+
+array_map('unlink', glob($scratch . '/*') ?: []);
+rmdir($scratch);
 
 echo "OK: pruebas básicas superadas.\n";

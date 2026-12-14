@@ -101,7 +101,7 @@ Moodle relaciona el ajuste de grupos con la inclusión de usuarios. Solicitar `g
 - Ser compatible con PHP soportado por Moodle 4.2 o superior.
 - Validar que Moodle sea 4.2 o posterior.
 - Usar consultas parametrizadas o métodos de `$DB`, sin SQL específico de un motor cuando no sea necesario.
-- Procesar secuencialmente para controlar memoria, CPU y E/S.
+- Procesar cada curso en un proceso aislado, con un número configurable de procesos simultáneos, para controlar memoria, CPU y E/S.
 - Impedir ejecuciones simultáneas mediante un bloqueo.
 - Verificar permisos y espacio libre.
 - Liberar siempre `backup_controller` en `finally`.

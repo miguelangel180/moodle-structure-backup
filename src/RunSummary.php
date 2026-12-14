@@ -10,6 +10,8 @@ final class RunSummary
     private int $succeeded = 0;
     private int $failed = 0;
     private int $simulated = 0;
+    private int $skipped = 0;
+    private int $retried = 0;
     private int $totalBytes = 0;
 
     /** @var array<string, array{planned:int, succeeded:int, failed:int, bytes:int}> */
@@ -45,6 +47,17 @@ final class RunSummary
         $this->failed++;
     }
 
+    /** A course not backed up in this run because it was unchanged or already done. */
+    public function addSkipped(): void
+    {
+        $this->skipped++;
+    }
+
+    public function addRetry(): void
+    {
+        $this->retried++;
+    }
+
     public function failures(): int
     {
         return $this->failed;
@@ -65,12 +78,17 @@ final class RunSummary
         }
 
         $logger->separator('RESUMEN GLOBAL');
-        $notProcessed = max(0, $this->selected - $this->succeeded - $this->failed - $this->simulated);
+        $notProcessed = max(
+            0,
+            $this->selected - $this->succeeded - $this->failed - $this->simulated - $this->skipped
+        );
         $logger->info('Totales de la ejecución', [
             'selected' => $this->selected,
             'success' => $this->succeeded,
             'failed' => $this->failed,
             'simulated' => $this->simulated,
+            'skipped' => $this->skipped,
+            'retries' => $this->retried,
             'not_processed' => $notProcessed,
             'bytes' => $this->totalBytes,
             'duration_seconds' => round($durationSeconds, 2),

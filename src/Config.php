@@ -23,6 +23,21 @@ final class Config
     public int $fileMode;
     public int $minimumFreeBytes;
     public int $maximumNameLength;
+    public int $maxParallel;
+    public int $courseTimeoutSeconds;
+    public int $retryFailed;
+    public string $verifyLevel;
+    public bool $writeSha256;
+    /** @var list<string> */
+    public array $teacherRoles;
+    public string $teacherIdField;
+    public bool $excludeSiteAdmins;
+    public string $semesterSource;
+    public string $listingDelimiter;
+    public string $listingSubdirectory;
+    public string $stateSubdirectory;
+    public string $phpBinary;
+    public string $sourcePath;
 
     private function __construct()
     {
@@ -57,6 +72,63 @@ final class Config
         $config->fileMode = self::octalMode($values, 'FILE_MODE', '0640');
         $config->minimumFreeBytes = self::nonNegativeInt($values, 'MINIMUM_FREE_SPACE_MB', 0) * 1024 * 1024;
         $config->maximumNameLength = self::boundedInt($values, 'MAXIMUM_NAME_LENGTH', 180, 40, 220);
+        $config->maxParallel = self::boundedInt($values, 'MAX_PARALLEL', 2, 1, 32);
+        $config->courseTimeoutSeconds = self::nonNegativeInt($values, 'COURSE_TIMEOUT_SECONDS', 7200);
+        $config->retryFailed = self::boundedInt($values, 'RETRY_FAILED', 1, 0, 5);
+        $config->verifyLevel = strtolower(trim((string) ($values['VERIFY_LEVEL'] ?? BackupVerifier::LEVEL_FULL)));
+        $config->writeSha256 = self::boolean($values, 'WRITE_SHA256', true);
+        $config->teacherRoles = array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) ($values['TEACHER_ROLES'] ?? 'editingteacher'))
+        ), static fn (string $role): bool => $role !== ''));
+        $config->teacherIdField = trim((string) ($values['TEACHER_ID_FIELD'] ?? 'idnumber'));
+        $config->excludeSiteAdmins = self::boolean($values, 'TEACHER_EXCLUDE_SITE_ADMINS', true);
+        $config->semesterSource = trim((string) ($values['SEMESTER_SOURCE'] ?? 'customfield:semestre'));
+        $config->listingDelimiter = (string) ($values['LISTING_DELIMITER'] ?? ';');
+        $config->listingSubdirectory = trim((string) ($values['LISTING_SUBDIRECTORY'] ?? '_listados'));
+        $config->stateSubdirectory = trim((string) ($values['STATE_SUBDIRECTORY'] ?? '_estado'));
+        $config->phpBinary = trim((string) ($values['PHP_BINARY'] ?? PHP_BINARY));
+        $config->sourcePath = $path;
+
+        if (!in_array($config->verifyLevel, [BackupVerifier::LEVEL_BASIC, BackupVerifier::LEVEL_FULL], true)) {
+            throw new InvalidArgumentException('VERIFY_LEVEL debe ser basic o full.');
+        }
+        if ($config->teacherRoles === []) {
+            throw new InvalidArgumentException('TEACHER_ROLES debe indicar al menos un rol, por ejemplo editingteacher.');
+        }
+        if (!preg_match('/^(idnumber|username|email|profile_field:[A-Za-z0-9_]+)$/', $config->teacherIdField)) {
+            throw new InvalidArgumentException(
+                'TEACHER_ID_FIELD debe ser idnumber, username, email o profile_field:NOMBRE_CORTO.'
+            );
+        }
+        if (!preg_match('/^(none|category|category_level:[1-9][0-9]?|customfield:[A-Za-z0-9_]+|shortname_regex:.+)$/',
+            $config->semesterSource)) {
+            throw new InvalidArgumentException(
+                'SEMESTER_SOURCE debe ser none, category, category_level:N, customfield:NOMBRE_CORTO ' .
+                'o shortname_regex:/EXPRESION/.'
+            );
+        }
+        if (str_starts_with($config->semesterSource, 'shortname_regex:')
+            && @preg_match(substr($config->semesterSource, 16), '') === false) {
+            throw new InvalidArgumentException('SEMESTER_SOURCE contiene una expresión regular inválida.');
+        }
+        if ($config->listingDelimiter === '\\t') {
+            $config->listingDelimiter = "\t";
+        }
+        if (!in_array($config->listingDelimiter, [';', ',', "\t", '|'], true)) {
+            throw new InvalidArgumentException('LISTING_DELIMITER debe ser ;  ,  |  o \\t.');
+        }
+        foreach (['LISTING_SUBDIRECTORY' => $config->listingSubdirectory,
+                     'STATE_SUBDIRECTORY' => $config->stateSubdirectory] as $key => $value) {
+            if (!preg_match('/^[A-Za-z0-9_()\-]+$/', $value)) {
+                throw new InvalidArgumentException(
+                    "{$key} solo puede contener letras, números, guiones, guion bajo y paréntesis."
+                );
+            }
+        }
+        if (!is_file($config->phpBinary) || !is_executable($config->phpBinary)) {
+            throw new InvalidArgumentException("PHP_BINARY no es un ejecutable válido: {$config->phpBinary}");
+        }
 
         if (!in_array($config->timezone, timezone_identifiers_list(), true)) {
             throw new InvalidArgumentException("BACKUP_TIMEZONE no es válida: {$config->timezone}");

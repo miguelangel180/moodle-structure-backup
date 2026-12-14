@@ -13,6 +13,10 @@ El proyecto usa directamente la API oficial `backup_controller` de Moodle. No ne
 - Conserva actividades, recursos, bloques, archivos, filtros, banco de preguntas, insignias, competencias, campos personalizados y banco de contenido cuando Moodle los tenga habilitados.
 - Fuerza `users=0` y comprueba que los ajustes relacionados con participantes queden desactivados antes de ejecutar cada respaldo.
 - Continúa con el siguiente curso cuando ocurre un error, salvo que `STOP_ON_ERROR=true`.
+- Respalda varios cursos a la vez (`MAX_PARALLEL`), cada uno en su propio proceso PHP: un error fatal o un curso colgado solo afecta a ese curso.
+- Verifica cada `.mbz` antes de publicarlo y crea un archivo `.mbz.sha256` por respaldo.
+- Genera un listado general CSV con categoría, semestre y profesores (cédula, nombres y correo) de cada curso.
+- Reintenta los cursos fallidos al final, permite continuar una ejecución interrumpida (`--resume`) y omitir cursos sin cambios (`--only-modified`).
 - Produce un log por ejecución con el detalle de cada curso, conteos por directorio y resumen global.
 
 Este proyecto respalda cursos para reutilizar su estructura. No reemplaza un plan de recuperación completa del sitio, que también debe cubrir la base de datos, `moodledata`, el código y `config.php`.
@@ -25,14 +29,16 @@ Este proyecto respalda cursos para reutilizar su estructura. No reemplaza un pla
 - Acceso de escritura al directorio de respaldos.
 - Espacio suficiente tanto en `moodledata/temp/backup` como en el destino final.
 - Ejecución recomendada con el usuario del servidor web, por ejemplo `www-data`.
+- Extensión `pcntl` de PHP CLI (recomendada): permite detener limpiamente un curso que supera el tiempo límite y los procesos hijos si se interrumpe la ejecución. Sin ella el programa funciona, pero un curso detenido puede dejar archivos temporales en `moodledata`.
+
+Para actualizar una plataforma a la última versión: `cd /opt/moodle-structure-backup && sudo git pull`. El archivo `.env_respaldos` no está en el repositorio y no se modifica.
 
 ## Instalación
 
 Ubica el proyecto fuera del directorio público del servidor web. Ejemplo:
 
 ```bash
-sudo mkdir -p /opt/moodle-structure-backup
-sudo cp -a moodle_structure_backup/. /opt/moodle-structure-backup/
+sudo git clone https://github.com/miguelangel180/moodle-structure-backup.git /opt/moodle-structure-backup
 cd /opt/moodle-structure-backup
 sudo cp .env_respaldos.example .env_respaldos
 sudo chown -R root:www-data /opt/moodle-structure-backup
@@ -45,7 +51,7 @@ Edita `/opt/moodle-structure-backup/.env_respaldos` y configura como mínimo:
 
 ```ini
 MOODLE_ROOT="/var/www/moodle"
-BACKUP_ROOT="/srv/respaldos/moodle-cursos"
+BACKUP_ROOT="/srv/backups/moodle/plataforma1"
 ```
 
 `MOODLE_ROOT` debe ser el directorio que contiene `config.php`. En instalaciones recientes con un directorio público separado, el script cargará después las rutas reales desde `$CFG`.
@@ -53,9 +59,9 @@ BACKUP_ROOT="/srv/respaldos/moodle-cursos"
 Prepara el destino:
 
 ```bash
-sudo mkdir -p /srv/respaldos/moodle-cursos
-sudo chown www-data:www-data /srv/respaldos/moodle-cursos
-sudo chmod 0750 /srv/respaldos/moodle-cursos
+sudo mkdir -p /srv/backups/moodle/plataforma1
+sudo chown www-data:www-data /srv/backups/moodle/plataforma1
+sudo chmod 0750 /srv/backups/moodle/plataforma1
 ```
 
 ## Configuración
@@ -71,11 +77,24 @@ sudo chmod 0750 /srv/respaldos/moodle-cursos
 | `VERBOSE_ERRORS` | `false` | Añade trazas PHP al log. |
 | `REQUIRE_EMPTY_GROUPS` | `true` | Falla el curso si tiene grupos y Moodle no permite incluirlos con `users=0`. |
 | `REQUIRE_QUESTION_BANK` | `true` | Exige que el ajuste del banco de preguntas exista y quede activo. |
-| `MINIMUM_FREE_SPACE_MB` | `0` | Umbral de espacio libre; `0` lo desactiva. |
+| `MINIMUM_FREE_SPACE_MB` | `0` | Espacio libre mínimo en `BACKUP_ROOT` y en el temporal de respaldos de Moodle; `0` lo desactiva. |
 | `MAXIMUM_NAME_LENGTH` | `180` | Longitud máxima antes del sufijo de seguridad. |
 | `LOG_SUBDIRECTORY` | `_logs` | Subdirectorio de logs. |
 | `DIRECTORY_MODE` | `0750` | Permisos de directorios. |
 | `FILE_MODE` | `0640` | Permisos de `.mbz` y logs. |
+| `MAX_PARALLEL` | `2` | Cursos respaldados al mismo tiempo, cada uno en su propio proceso. |
+| `COURSE_TIMEOUT_SECONDS` | `7200` | Tiempo máximo por curso; `0` lo desactiva. |
+| `RETRY_FAILED` | `1` | Reintentos de cada curso fallido al final del lote. |
+| `VERIFY_LEVEL` | `full` | `basic` o `full`; ver *Verificación*. |
+| `WRITE_SHA256` | `true` | Crea `archivo.mbz.sha256`. |
+| `TEACHER_ROLES` | `editingteacher` | Roles que cuentan como profesor en el listado. |
+| `TEACHER_ID_FIELD` | `idnumber` | Campo con la cédula: `idnumber`, `username`, `email` o `profile_field:NOMBRE`. |
+| `TEACHER_EXCLUDE_SITE_ADMINS` | `true` | Omite a los administradores del sitio en el listado. |
+| `SEMESTER_SOURCE` | `customfield:semestre` | Origen del semestre; ver *Listado general*. |
+| `LISTING_DELIMITER` | `;` | Separador del CSV. |
+| `LISTING_SUBDIRECTORY` | `_listados` | Subdirectorio de listados. |
+| `STATE_SUBDIRECTORY` | `_estado` | Subdirectorio del estado para `--resume` y `--only-modified`. |
+| `PHP_BINARY` | el que ejecuta el script | PHP usado para los procesos de cada curso. |
 
 Se recomienda el archivo `.env_respaldos` porque las rutas y políticas permanecen estables para cron y no necesitan repetirse en cada ejecución. La opción `--env` permite mantener configuraciones independientes para distintos destinos.
 
@@ -100,6 +119,24 @@ Respaldar todos los cursos del sitio:
 sudo -u www-data /usr/bin/php bin/backup_courses.php
 ```
 
+Respaldar con 4 cursos simultáneos (por ejemplo de noche):
+
+```bash
+sudo -u www-data /usr/bin/php bin/backup_courses.php --parallel=4
+```
+
+Respaldar solo los cursos que cambiaron desde su último respaldo correcto:
+
+```bash
+sudo -u www-data /usr/bin/php bin/backup_courses.php --only-modified
+```
+
+Continuar una ejecución interrumpida, o repetir solo los cursos que fallaron en la última ejecución:
+
+```bash
+sudo -u www-data /usr/bin/php bin/backup_courses.php --resume
+```
+
 Usar otra configuración:
 
 ```bash
@@ -107,6 +144,88 @@ sudo -u www-data /usr/bin/php bin/backup_courses.php \
   --env=/etc/moodle/.env_respaldos_nocturnos \
   --categoryid=123
 ```
+
+## Rendimiento
+
+El programa principal lee categorías y cursos, planifica rutas y reparte el trabajo. Cada curso se respalda en un proceso PHP independiente (`bin/backup_worker.php`), con hasta `MAX_PARALLEL` procesos a la vez. Así:
+
+- el tiempo total se divide aproximadamente entre el número de procesos, mientras el disco y la base de datos no se saturen;
+- la memoria de cada curso se libera al terminar su proceso;
+- un error fatal de PHP o un curso colgado (`COURSE_TIMEOUT_SECONDS`) solo hacen fallar ese curso, que se reintenta al final (`RETRY_FAILED`);
+- desde la segunda ejecución, los cursos más grandes (según su respaldo anterior) empiezan primero, para que uno grande no alargue el final.
+
+Medición en un Moodle 4.5 de prueba con 8 cursos de unos 9 MB (4 núcleos):
+
+| Versión | Procesos | Duración |
+| --- | ---: | ---: |
+| 1.0.0 (secuencial, sin verificación) | 1 | 13,9 s |
+| Actual, verificación `full` | 1 | 20,9 s |
+| Actual, verificación `full` | 2 | 9,9 s |
+| Actual, verificación `full` | 4 | 4,5 s |
+
+Con un solo proceso la versión actual es más lenta por la verificación y el arranque de un proceso por curso. Con 8 núcleos y la base de datos en el mismo servidor, se recomienda `MAX_PARALLEL=2` en horario laboral y `4` de noche. Mide en cada plataforma con una categoría pequeña antes de subir el valor.
+
+Otras recomendaciones de Moodle:
+
+- `$CFG->backuptempdir` en un disco local rápido, con espacio para el curso más grande multiplicado por `MAX_PARALLEL`, por tres.
+- Usar el formato tgz, que no tiene el límite de 4 GB del zip y comprime más rápido: en Moodle 4.5 es el predeterminado salvo que `$CFG->usezipbackups` esté activo; en versiones anteriores revisa la opción experimental `enabletgzbackups`. La verificación acepta ambos formatos.
+- Cada respaldo pasa por el almacén de archivos de Moodle y al borrarse queda en `moodledata/trashdir` hasta que la tarea programada de limpieza lo elimina. Durante un lote grande, prevé en `moodledata` espacio equivalente al tamaño total de los respaldos.
+
+### Solo cursos modificados
+
+`--only-modified` omite un curso cuando su último respaldo correcto existe y, desde entonces, no cambiaron `course.timemodified` ni `course.cacherev` (que Moodle actualiza al modificar secciones o actividades), y el registro de eventos no tiene creaciones, ediciones ni borrados en el curso salvo las acciones de estudiantes. La actividad de estudiantes se ignora porque estos respaldos no contienen usuarios. Si no hay un registro de eventos activo, el curso se respalda.
+
+Es opcional: sin la opción, cada ejecución respalda todos los cursos seleccionados.
+
+### Reanudación
+
+El estado se guarda en `BACKUP_ROOT/_estado/estado.json` después de cada curso. Si una ejecución se interrumpe (corte, `Ctrl+C`, `kill`), `--resume` con el mismo `--categoryid` omite los cursos ya terminados. Después de una ejecución completa con fallos, `--resume` repite solo los fallidos.
+
+## Verificación e integridad
+
+Cada respaldo se escribe primero como `archivo.mbz.part` y solo se renombra a `.mbz` después de verificarlo. Si la verificación falla, el archivo se elimina y el curso se marca como fallido.
+
+| Comprobación | `basic` | `full` |
+| --- | :---: | :---: |
+| La copia es idéntica al archivo generado por Moodle (SHA-1 del almacén de archivos) | sí | sí |
+| El `.mbz` se puede abrir con el empaquetador de Moodle y contiene `moodle_backup.xml` | sí | sí |
+| `moodle_backup.xml` corresponde al curso, es de tipo `course` y declara `users=0` | sí | sí |
+| Se extraen todos los archivos del `.mbz`, como en una restauración | no | sí |
+
+Además, si el respaldo contiene menos actividades que el curso (por ejemplo, un plugin sin soporte de respaldo), se registra una advertencia en el log.
+
+Con `WRITE_SHA256=true`, cada respaldo tiene a su lado `archivo.mbz.sha256` en el formato de `sha256sum`. Para comprobar después todos los archivos, por ejemplo tras copiarlos a otro servidor:
+
+```bash
+cd /srv/backups/moodle/plataforma1
+find . -name '*.mbz.sha256' -execdir sha256sum -c {} +
+```
+
+## Listado general de cursos
+
+Cada ejecución, incluida `--dry-run`, genera `BACKUP_ROOT/_listados/listado_cursos_AAAAMMDD_HHMMSS.csv` en UTF-8 con BOM y separado por `;`, para abrirlo directamente en Excel. Tiene una fila por curso seleccionado:
+
+| Columna | Contenido |
+| --- | --- |
+| `estado` | `RESPALDADO`, `SIN_CAMBIOS`, `YA_RESPALDADO`, `FALLIDO`, `SIMULADO` o `NO_PROCESADO` |
+| `id_curso`, `nombre_corto`, `nombre_completo`, `visible` | Datos del curso |
+| `categoria` | Ruta completa de categorías, por ejemplo `Facultad / Carrera / Semestre` |
+| `semestre` | Según `SEMESTER_SOURCE` |
+| `profesor_cedula`, `profesor_nombres`, `profesor_correo` | Usuarios con un rol de `TEACHER_ROLES` en el curso. Si hay varios, se separan con ` \| ` en el mismo orden en las tres columnas |
+| `archivo`, `tamano_bytes`, `sha256` | Respaldo de la ejecución, o el anterior si el curso se omitió |
+| `verificacion`, `actividades`, `duracion_segundos`, `detalle` | Resultado de la verificación, actividades en el respaldo y causa de un fallo |
+
+`SEMESTER_SOURCE` admite:
+
+- `customfield:semestre`: campo personalizado de curso con ese nombre corto (texto o menú).
+- `category_level:N`: nombre de la categoría del nivel N, contando desde 1 en la raíz.
+- `category`: nombre de la categoría directa del curso.
+- `shortname_regex:/EXPRESION/`: primer grupo capturado del nombre corto, por ejemplo `shortname_regex:/-(20\d\d-[12])$/`.
+- `none`.
+
+`TEACHER_ID_FIELD` indica dónde está la cédula: `idnumber` (número de ID del perfil), `username`, `email` o `profile_field:NOMBRE_CORTO` para un campo de perfil personalizado. Si el campo no existe, el log lo advierte y la columna queda vacía.
+
+El listado contiene datos personales de los profesores: se crea con `FILE_MODE` y no debe compartirse fuera del equipo responsable.
 
 ## Organización y nombres
 
@@ -116,7 +235,12 @@ Si se procesa la categoría padre `Facultad de Educación`, un resultado posible
 BACKUP_ROOT/
 ├── Facultad_de_Educacion/
 │   └── Carrera_de_Comunicacion/
-│       └── Teorias_de_la_Comunicacion_20260828_231530.mbz
+│       ├── Teorias_de_la_Comunicacion_20260828_231530.mbz
+│       └── Teorias_de_la_Comunicacion_20260828_231530.mbz.sha256
+├── _listados/
+│   └── listado_cursos_20260828_231500.csv
+├── _estado/
+│   └── estado.json
 └── _logs/
     └── respaldo_moodle_20260828_231500.log
 ```
@@ -173,14 +297,22 @@ Cada ejecución crea un log en `BACKUP_ROOT/LOG_SUBDIRECTORY`. El resumen contie
 | `1` | Error global de configuración, versión, permisos o bloqueo. |
 | `2` | Lote completado con uno o más cursos fallidos. |
 
-Un archivo de bloqueo dentro de `BACKUP_ROOT` impide dos ejecuciones simultáneas del proyecto.
+Un archivo de bloqueo dentro de `BACKUP_ROOT` impide dos ejecuciones simultáneas sobre el mismo destino.
+
+Las salidas de PHP de cada proceso de curso no se mezclan en el log: el proceso principal copia los mensajes de cada curso al terminarlo. Si un proceso muere sin resultado, el log incluye las últimas líneas que escribió.
 
 ## Cron
 
-Ejemplo: todos los domingos a la 01:30 UTC para la categoría `123`:
+Ejemplo: todos los domingos a la 01:30 para la categoría `123`, con 4 procesos:
 
 ```cron
-30 1 * * 0 www-data cd /opt/moodle-structure-backup && /usr/bin/php bin/backup_courses.php --categoryid=123 >/dev/null 2>&1
+30 1 * * 0 www-data cd /opt/moodle-structure-backup && /usr/bin/php bin/backup_courses.php --categoryid=123 --parallel=4 >/dev/null 2>&1
+```
+
+Varias plataformas en el mismo servidor: un archivo de configuración por plataforma, cada uno con su `MOODLE_ROOT` y su `BACKUP_ROOT`, ejecutados uno detrás de otro para no sumar procesos:
+
+```cron
+30 1 * * 0 www-data cd /opt/moodle-structure-backup && for e in /etc/moodle-respaldos/*.env; do /usr/bin/php bin/backup_courses.php --env="$e" --parallel=4; done >/dev/null 2>&1
 ```
 
 El proyecto no elimina respaldos anteriores. La retención debe definirse por separado después de validar cuántas versiones se necesitan.
@@ -189,7 +321,7 @@ El proyecto no elimina respaldos anteriores. La retención debe definirse por se
 
 1. Ejecutar `--dry-run` y revisar rutas, selección de ocultos y nombres.
 2. Respaldar primero una categoría pequeña.
-3. Revisar en el log que `effective_settings` contenga `"users":0`.
+3. Revisar en el log que `effective_settings` contenga `"users":0` y en el listado que todos los cursos estén `RESPALDADO` con verificación `OK`.
 4. Restaurar un `.mbz` en un sitio de pruebas compatible.
 5. Verificar que no existan participantes matriculados ni entregas, intentos, mensajes, publicaciones, calificaciones o finalizaciones.
 6. Verificar secciones, recursos, actividades, banco de preguntas, insignias y competencias.
@@ -198,7 +330,7 @@ El proyecto no elimina respaldos anteriores. La retención debe definirse por se
 
 ## Pruebas del proyecto
 
-Las pruebas puras no necesitan Moodle:
+Las pruebas puras (saneamiento, rutas, listado y estado) no necesitan Moodle:
 
 ```bash
 php tests/smoke.php

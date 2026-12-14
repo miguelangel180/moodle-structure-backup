@@ -1,4 +1,8 @@
 .env_respaldos
+.env_respaldos_*
+!.env_respaldos.example
 *.log
 *.mbz
+*.mbz.part
+*.mbz.sha256
 .phpunit.result.cache

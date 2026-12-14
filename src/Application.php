@@ -10,18 +10,30 @@ final class Application
 {
     private const MOODLE_42_VERSION = 2023042400;
 
+    /** Set by STOP_ON_ERROR: no more courses are started. */
+    private bool $stopped = false;
+
     public function __construct(
         private Config $config,
         private \moodle_database $database,
-        private int $moodleVersion
+        private int $moodleVersion,
+        private string $workerScript
     ) {
     }
 
-    public function run(?int $categoryId, bool $dryRun): int
-    {
+    public function run(
+        ?int $categoryId,
+        bool $dryRun,
+        bool $resume = false,
+        bool $onlyModified = false,
+        ?int $parallelOverride = null
+    ): int {
+        global $CFG;
+
         date_default_timezone_set($this->config->timezone);
         $startedAt = microtime(true);
         $runTimestamp = date('Ymd_His');
+        $maxParallel = $parallelOverride ?? $this->config->maxParallel;
 
         Filesystem::ensureDirectory($this->config->backupRoot, $this->config->directoryMode);
         $logDirectory = $this->config->backupRoot . DIRECTORY_SEPARATOR . $this->config->logSubdirectory;
@@ -38,14 +50,31 @@ final class Application
             $this->assertMoodleVersion();
             $lock->acquire($this->config->backupRoot);
 
+            $stateDirectory = $this->config->backupRoot . DIRECTORY_SEPARATOR . $this->config->stateSubdirectory;
+            $listingDirectory = $this->config->backupRoot . DIRECTORY_SEPARATOR . $this->config->listingSubdirectory;
+            Filesystem::ensureDirectory($stateDirectory, $this->config->directoryMode);
+            Filesystem::ensureDirectory($listingDirectory, $this->config->directoryMode);
+            $state = StateStore::open($stateDirectory, $this->config->fileMode);
+
+            $moodleTemp = !empty($CFG->backuptempdir) ? (string) $CFG->backuptempdir : (string) $CFG->tempdir;
+
             $logger->separator('INICIO');
             $logger->info('Proceso de respaldo estructural iniciado.', [
                 'moodle_version_db' => $this->moodleVersion,
+                'moodle_release' => isset($CFG->release) ? (string) $CFG->release : null,
                 'categoryid' => $categoryId,
                 'dry_run' => $dryRun,
+                'resume' => $resume,
+                'only_modified' => $onlyModified,
+                'max_parallel' => $maxParallel,
+                'course_timeout_seconds' => $this->config->courseTimeoutSeconds,
+                'retry_failed' => $this->config->retryFailed,
+                'verify_level' => $this->config->verifyLevel,
                 'include_hidden_courses' => $this->config->includeHiddenCourses,
                 'include_hidden_categories' => $this->config->includeHiddenCategories,
                 'backup_root' => $this->config->backupRoot,
+                'moodle_backup_temp' => $moodleTemp,
+                'zip_format_forced' => !empty($CFG->usezipbackups),
             ]);
 
             $catalog = new CourseCatalog($this->database);
@@ -57,97 +86,123 @@ final class Application
             $logger->info('Selección de cursos finalizada.', $selection->stats);
 
             $sanitizer = new PathSanitizer($this->config->maximumNameLength);
-            $planner = new CategoryPathPlanner(
-                $selection->categories,
-                $sanitizer,
-                $runTimestamp,
-                $categoryId
-            );
+            $planner = new CategoryPathPlanner($selection->categories, $sanitizer, $runTimestamp, $categoryId);
             $planner->prepare($selection->courses);
+
+            $metadata = new CourseMetadata(
+                $this->database,
+                $selection->categories,
+                $this->config->teacherRoles,
+                $this->config->teacherIdField,
+                $this->config->semesterSource,
+                $logger,
+                $this->config->excludeSiteAdmins
+            );
+            $metadata->load($selection->courses);
+
+            $listing = new CourseListing($this->config->backupRoot, $this->config->listingDelimiter);
+            foreach ($selection->courses as $course) {
+                $listing->addCourse(
+                    $course,
+                    $metadata->categoryPath((int) $course->category),
+                    $metadata->semester((int) $course->id),
+                    $metadata->teachers((int) $course->id)
+                );
+            }
 
             $summary = new RunSummary();
             $summary->setSelected(count($selection->courses));
-            $admin = get_admin();
-            if (!$admin || empty($admin->id)) {
-                throw new \RuntimeException('Moodle no devolvió una cuenta administradora válida.');
+
+            // Courses already finished by an interrupted run (--resume).
+            $alreadyDone = [];
+            if ($resume) {
+                $resumable = $state->resumableCourses($categoryId);
+                if ($resumable === null) {
+                    $logger->warning('No hay una ejecución anterior con el mismo alcance; se procesa todo.', [
+                        'previous_run' => json_encode($state->previousRun()),
+                    ]);
+                } else {
+                    $alreadyDone = $resumable;
+                    $logger->info('Reanudando la ejecución anterior.', ['courses_done' => count($alreadyDone)]);
+                }
             }
 
-            $backupService = new BackupService(
-                (int) $admin->id,
-                $this->config->fileMode,
-                $this->config->requireEmptyGroups,
-                $this->config->requireQuestionBank,
-                $logger
-            );
-
-            $total = count($selection->courses);
-            $plannedPaths = [];
-            foreach ($selection->courses as $index => $course) {
+            $changeDetector = $onlyModified ? new ChangeDetector($this->database, $logger) : null;
+            $jobs = [];
+            foreach ($selection->courses as $course) {
+                $courseId = (int) $course->id;
                 $relativeDirectory = $planner->relativePath((int) $course->category);
-                $absoluteDirectory = $this->config->backupRoot . DIRECTORY_SEPARATOR . $relativeDirectory;
-                $courseTimestamp = date('Ymd_His');
-                $filename = $sanitizer->sanitize((string) $course->fullname) . '_' . $courseTimestamp . '.mbz';
+                $previous = $state->lastSuccess($courseId);
+                $previousFileExists = $previous !== null && is_file((string) ($previous['file'] ?? ''));
 
-                if ($dryRun) {
-                    $plannedPath = Filesystem::uniqueFilePath($absoluteDirectory, $filename, $plannedPaths);
-                    $plannedPaths[$plannedPath] = true;
-                    $logger->info('Respaldo simulado.', [
-                        'progress' => ($index + 1) . '/' . $total,
-                        'courseid' => (int) $course->id,
+                if (isset($alreadyDone[$courseId]) && $previousFileExists) {
+                    $this->markSkipped($listing, $summary, $courseId, CourseListing::STATUS_RESUMED, $previous,
+                        'Respaldado en la ejecución anterior (--resume).');
+                    continue;
+                }
+                if ($changeDetector !== null && $previousFileExists
+                    && !$changeDetector->isModifiedSince($courseId, (int) $previous['time'])) {
+                    $this->markSkipped($listing, $summary, $courseId, CourseListing::STATUS_UNCHANGED, $previous,
+                        'Sin cambios desde ' . date('Y-m-d H:i:s', (int) $previous['time']) . '.');
+                    if (!$dryRun) {
+                        $alreadyDone[$courseId] = true;
+                    }
+                    $logger->info('Curso sin cambios; se conserva el respaldo anterior.', [
+                        'courseid' => $courseId,
                         'course' => (string) $course->fullname,
-                        'visible' => (bool) $course->visible,
-                        'file' => $plannedPath,
+                        'previous_file' => (string) $previous['file'],
                     ]);
-                    $summary->addPlanned($relativeDirectory);
                     continue;
                 }
 
-                try {
-                    Filesystem::assertFreeSpace($this->config->backupRoot, $this->config->minimumFreeBytes);
-                    Filesystem::ensureDirectory($absoluteDirectory, $this->config->directoryMode);
-                    $destination = Filesystem::uniqueFilePath($absoluteDirectory, $filename);
-                    $hasGroups = $this->database->record_exists('groups', ['courseid' => (int) $course->id]);
-
-                    $logger->info('Respaldando curso.', [
-                        'progress' => ($index + 1) . '/' . $total,
-                        'courseid' => (int) $course->id,
-                        'course' => (string) $course->fullname,
-                        'visible' => (bool) $course->visible,
-                        'destination' => $destination,
-                    ]);
-
-                    $result = $backupService->backupCourse($course, $destination, $hasGroups);
-                    $summary->addSuccess($relativeDirectory, $result->bytes);
-                    $logger->info('Curso respaldado correctamente.', [
-                        'courseid' => (int) $course->id,
-                        'file' => $result->path,
-                        'bytes' => $result->bytes,
-                        'duration_seconds' => round($result->durationSeconds, 2),
-                        'effective_settings' => json_encode(
-                            $result->effectiveSettings,
-                            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
-                        ),
-                    ]);
-                } catch (Throwable $exception) {
-                    $summary->addFailure($relativeDirectory);
-                    $logger->error('Falló el respaldo del curso; se conserva el resto del lote.', [
-                        'courseid' => (int) $course->id,
-                        'course' => (string) $course->fullname,
-                        'error' => $exception->getMessage(),
-                    ]);
-                    if ($this->config->verboseErrors) {
-                        $logger->error('Traza de diagnóstico.', ['trace' => $exception->getTraceAsString()]);
-                    }
-                    if ($this->config->stopOnError) {
-                        $logger->warning('La ejecución se detuvo por STOP_ON_ERROR=true.');
-                        break;
-                    }
-                } finally {
-                    gc_collect_cycles();
-                }
+                $jobs[] = [
+                    'course' => $course,
+                    'courseid' => $courseId,
+                    'relative' => $relativeDirectory,
+                    'hasgroups' => $metadata->hasGroups($courseId),
+                    'estimate' => $previous !== null ? (int) ($previous['bytes'] ?? 0) : null,
+                    'attempt' => 1,
+                ];
             }
 
+            // With several workers, start the largest courses first (sizes from the previous run;
+            // courses never backed up go first) so that one big course does not end the run alone.
+            if ($maxParallel > 1) {
+                $position = 0;
+                foreach ($jobs as &$job) {
+                    $job['position'] = $position++;
+                }
+                unset($job);
+                usort($jobs, static function (array $left, array $right): int {
+                    $leftSize = $left['estimate'] ?? PHP_INT_MAX;
+                    $rightSize = $right['estimate'] ?? PHP_INT_MAX;
+                    return [$rightSize, $left['position']] <=> [$leftSize, $right['position']];
+                });
+            }
+
+            $logger->info('Plan de ejecución.', [
+                'to_backup' => count($jobs),
+                'skipped' => count($selection->courses) - count($jobs),
+            ]);
+
+            if ($dryRun) {
+                $this->simulate($jobs, $listing, $summary, $logger, $sanitizer);
+            } else {
+                $state->beginRun($runTimestamp, $categoryId, $alreadyDone);
+                $this->execute($jobs, $listing, $summary, $logger, $sanitizer, $state, $maxParallel, $moodleTemp);
+            }
+
+            $listingPath = Filesystem::uniqueFilePath(
+                $listingDirectory,
+                'listado_cursos_' . $runTimestamp . ($dryRun ? '_dry-run' : '') . '.csv'
+            );
+            $listing->write($listingPath, $this->config->fileMode);
+
             $summary->writeTo($logger, microtime(true) - $startedAt, $dryRun);
+            $logger->info('Listado general de cursos.', array_merge(['file' => $listingPath], $listing->counts()));
+            if (!$dryRun && !$this->stopped) {
+                $state->finishRun();
+            }
             $logger->info('Proceso finalizado.', ['log' => $logger->path()]);
 
             return $summary->failures() > 0 ? 2 : 0;
@@ -160,6 +215,264 @@ final class Application
         } finally {
             $lock->release();
         }
+    }
+
+    /** @param list<array<string, mixed>> $jobs */
+    private function simulate(
+        array $jobs,
+        CourseListing $listing,
+        RunSummary $summary,
+        LogWriter $logger,
+        PathSanitizer $sanitizer
+    ): void {
+        $plannedPaths = [];
+        $total = count($jobs);
+        foreach ($jobs as $index => $job) {
+            $course = $job['course'];
+            $directory = $this->config->backupRoot . DIRECTORY_SEPARATOR . $job['relative'];
+            $filename = $sanitizer->sanitize((string) $course->fullname) . '_' . date('Ymd_His') . '.mbz';
+            $plannedPath = Filesystem::uniqueFilePath($directory, $filename, $plannedPaths);
+            $plannedPaths[$plannedPath] = true;
+            $logger->info('Respaldo simulado.', [
+                'progress' => ($index + 1) . '/' . $total,
+                'courseid' => $job['courseid'],
+                'course' => (string) $course->fullname,
+                'visible' => (bool) $course->visible,
+                'has_groups' => $job['hasgroups'],
+                'previous_bytes' => $job['estimate'],
+                'file' => $plannedPath,
+            ]);
+            $summary->addPlanned($job['relative']);
+            $listing->update($job['courseid'], CourseListing::STATUS_SIMULATED, ['file' => $plannedPath]);
+        }
+    }
+
+    /** @param list<array<string, mixed>> $jobs */
+    private function execute(
+        array $jobs,
+        CourseListing $listing,
+        RunSummary $summary,
+        LogWriter $logger,
+        PathSanitizer $sanitizer,
+        StateStore $state,
+        int $maxParallel,
+        string $moodleTemp
+    ): void {
+        $scratch = $this->config->backupRoot . DIRECTORY_SEPARATOR . $this->config->stateSubdirectory .
+            DIRECTORY_SEPARATOR . 'tmp';
+        Filesystem::ensureDirectory($scratch, 0700);
+
+        $pool = new WorkerPool(
+            $this->config->phpBinary,
+            $this->workerScript,
+            $this->config->sourcePath,
+            $scratch,
+            $maxParallel,
+            $this->config->courseTimeoutSeconds
+        );
+
+        // Ctrl+C or a kill of this process also stops the workers; the state already lists the
+        // finished courses, so the run can continue later with --resume.
+        if (function_exists('pcntl_async_signals')) {
+            pcntl_async_signals(true);
+            $onSignal = static function (int $signal) use ($pool, $logger): void {
+                $logger->warning('Ejecución interrumpida por una señal; se detienen los cursos en proceso. ' .
+                    'Usa --resume para continuar.', ['signal' => $signal]);
+                $pool->terminateAll();
+                exit(130);
+            };
+            pcntl_signal(SIGINT, $onSignal);
+            pcntl_signal(SIGTERM, $onSignal);
+        }
+
+        $queue = $jobs;
+        $retries = [];
+        $reservedPaths = [];
+        $total = count($jobs);
+        $dispatched = 0;
+
+        while (true) {
+            if ($queue === [] && $retries !== [] && $pool->isIdle()) {
+                $logger->info('Reintentando cursos fallidos.', ['courses' => count($retries)]);
+                $queue = $retries;
+                $retries = [];
+            }
+
+            while (!$this->stopped && $queue !== [] && $pool->hasCapacity()) {
+                $job = array_shift($queue);
+                $course = $job['course'];
+                $directory = $this->config->backupRoot . DIRECTORY_SEPARATOR . $job['relative'];
+                try {
+                    Filesystem::assertFreeSpace($this->config->backupRoot, $this->config->minimumFreeBytes);
+                    Filesystem::assertFreeSpace($moodleTemp, $this->config->minimumFreeBytes);
+                    Filesystem::ensureDirectory($directory, $this->config->directoryMode);
+                    $filename = $sanitizer->sanitize((string) $course->fullname) . '_' . date('Ymd_His') . '.mbz';
+                    $destination = Filesystem::uniqueFilePath($directory, $filename, $reservedPaths);
+                    $reservedPaths[$destination] = true;
+                } catch (Throwable $exception) {
+                    $this->recordFailure($job, $exception->getMessage(), $listing, $summary, $logger, $queue, $retries);
+                    continue;
+                }
+
+                $job['destination'] = $destination;
+                $job['started'] = time();
+                if ($job['attempt'] === 1) {
+                    $dispatched++;
+                }
+                $logger->info('Respaldando curso.', [
+                    'progress' => $job['attempt'] > 1
+                        ? 'reintento ' . ($job['attempt'] - 1)
+                        : $dispatched . '/' . $total,
+                    'courseid' => $job['courseid'],
+                    'course' => (string) $course->fullname,
+                    'visible' => (bool) $course->visible,
+                    'destination' => $destination,
+                    'workers' => $pool->runningCount() + 1,
+                ]);
+                $pool->start([
+                    'courseid' => $job['courseid'],
+                    'destination' => $destination,
+                    'hasgroups' => (bool) $job['hasgroups'],
+                ] + $job);
+            }
+
+            if ($pool->isIdle()) {
+                if ($queue === [] && $retries === []) {
+                    break;
+                }
+                if ($this->stopped) {
+                    break;
+                }
+                continue;
+            }
+
+            foreach ($pool->waitForAny() as $finished) {
+                $job = $finished['job'];
+                $result = $finished['result'];
+                foreach ((array) ($result['log'] ?? []) as $entry) {
+                    $logger->write((string) $entry['level'], (string) $entry['message'], (array) $entry['context']);
+                }
+
+                if ($result !== null && !empty($result['ok']) && $finished['exitcode'] === 0) {
+                    $verification = is_array($result['verification'] ?? null) ? $result['verification'] : [];
+                    $summary->addSuccess($job['relative'], (int) $result['bytes']);
+                    $state->recordSuccess(
+                        $job['courseid'],
+                        (int) $job['started'],
+                        (string) $result['path'],
+                        (int) $result['bytes'],
+                        (string) $result['sha256']
+                    );
+                    $listing->update($job['courseid'], CourseListing::STATUS_OK, [
+                        'file' => (string) $result['path'],
+                        'bytes' => (int) $result['bytes'],
+                        'sha256' => (string) $result['sha256'],
+                        'verification' => $verification !== [] ? 'OK (' . $verification['level'] . ')' : 'no',
+                        'activities' => $verification['activities'] ?? '',
+                        'duration' => round((float) $result['duration'], 1),
+                        'detail' => $job['attempt'] > 1 ? 'Correcto en el reintento.' : '',
+                    ]);
+                    $logger->info('Curso respaldado y verificado.', [
+                        'courseid' => $job['courseid'],
+                        'file' => (string) $result['path'],
+                        'bytes' => (int) $result['bytes'],
+                        'sha256' => (string) $result['sha256'],
+                        'archive_entries' => $verification['entries'] ?? null,
+                        'activities' => $verification['activities'] ?? null,
+                        'sections' => $verification['sections'] ?? null,
+                        'duration_seconds' => round((float) $result['duration'], 2),
+                        'memory_peak_mb' => round(((int) ($result['memory_peak'] ?? 0)) / 1048576, 1),
+                        'effective_settings' => json_encode(
+                            $result['effective_settings'] ?? [],
+                            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE
+                        ),
+                    ]);
+                    continue;
+                }
+
+                // The worker may have died before cleaning up (fatal error, SIGKILL).
+                foreach ([$job['destination'] . '.part', $job['destination'] . '.sha256', $job['destination']] as $file) {
+                    if (is_file($file) && ($result === null || empty($result['ok']))) {
+                        @unlink($file);
+                    }
+                }
+                $message = (string) ($result['error'] ?? '');
+                if ($finished['timedout']) {
+                    $message = 'Superó COURSE_TIMEOUT_SECONDS=' . $this->config->courseTimeoutSeconds .
+                        ' y se detuvo. ' . $message;
+                } elseif ($message === '') {
+                    $message = 'El proceso del curso terminó sin resultado (código ' . $finished['exitcode'] .
+                        '). Salida: ' . ($finished['output'] !== '' ? $finished['output'] : '(vacía)');
+                }
+                if ($this->config->verboseErrors && isset($result['trace'])) {
+                    $logger->error('Traza de diagnóstico.', ['trace' => (string) $result['trace']]);
+                }
+                $this->recordFailure($job, $message, $listing, $summary, $logger, $queue, $retries);
+            }
+        }
+
+        if ($this->stopped && $queue !== []) {
+            $logger->warning('Cursos no procesados por STOP_ON_ERROR=true.', ['courses' => count($queue)]);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $job
+     * @param list<array<string, mixed>> $queue
+     * @param list<array<string, mixed>> $retries
+     */
+    private function recordFailure(
+        array $job,
+        string $message,
+        CourseListing $listing,
+        RunSummary $summary,
+        LogWriter $logger,
+        array &$queue,
+        array &$retries
+    ): void {
+        $canRetry = $job['attempt'] <= $this->config->retryFailed && !$this->config->stopOnError;
+        $logger->error($canRetry
+            ? 'Falló el respaldo del curso; se reintentará al final.'
+            : 'Falló el respaldo del curso; se conserva el resto del lote.', [
+            'courseid' => $job['courseid'],
+            'course' => (string) $job['course']->fullname,
+            'attempt' => $job['attempt'],
+            'error' => $message,
+        ]);
+
+        if ($canRetry) {
+            $job['attempt']++;
+            unset($job['destination'], $job['started']);
+            $retries[] = $job;
+            $summary->addRetry();
+            return;
+        }
+
+        $summary->addFailure($job['relative']);
+        $listing->update($job['courseid'], CourseListing::STATUS_FAILED, ['detail' => $message]);
+        if ($this->config->stopOnError) {
+            $logger->warning('La ejecución se detendrá por STOP_ON_ERROR=true cuando terminen los cursos en curso.');
+            $this->stopped = true;
+            $queue = [];
+        }
+    }
+
+    /** @param array<string, mixed> $previous */
+    private function markSkipped(
+        CourseListing $listing,
+        RunSummary $summary,
+        int $courseId,
+        string $status,
+        array $previous,
+        string $detail
+    ): void {
+        $summary->addSkipped();
+        $listing->update($courseId, $status, [
+            'file' => (string) ($previous['file'] ?? ''),
+            'bytes' => (int) ($previous['bytes'] ?? 0),
+            'sha256' => (string) ($previous['sha256'] ?? ''),
+            'detail' => $detail,
+        ]);
     }
 
     private function assertMoodleVersion(): void

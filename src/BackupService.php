@@ -14,7 +14,9 @@ final class BackupService
         private int $fileMode,
         private bool $requireEmptyGroups,
         private bool $requireQuestionBank,
-        private LogWriter $logger
+        private Logger $logger,
+        private ?BackupVerifier $verifier = null,
+        private bool $writeSha256 = true
     ) {
     }
 
@@ -24,6 +26,10 @@ final class BackupService
         $controller = null;
         $storedFile = null;
         $completed = false;
+        // The archive is written as .part and only renamed after verification, so a
+        // half-written or unverified file never appears with the .mbz extension.
+        $partial = $destination . '.part';
+        $hashFile = $destination . '.sha256';
 
         try {
             $controller = new \backup_controller(
@@ -110,14 +116,32 @@ final class BackupService
                 throw new RuntimeException('Moodle no devolvió el archivo backup_destination.');
             }
 
-            if (!$storedFile->copy_content_to($destination)) {
-                throw new RuntimeException("No se pudo copiar el respaldo a: {$destination}");
+            if (!$storedFile->copy_content_to($partial)) {
+                throw new RuntimeException("No se pudo copiar el respaldo a: {$partial}");
             }
 
-            clearstatcache(true, $destination);
-            $bytes = filesize($destination);
+            clearstatcache(true, $partial);
+            $bytes = filesize($partial);
             if ($bytes === false || $bytes <= 0) {
-                throw new RuntimeException("El archivo generado está vacío o no es legible: {$destination}");
+                throw new RuntimeException("El archivo generado está vacío o no es legible: {$partial}");
+            }
+
+            $verification = null;
+            if ($this->verifier !== null) {
+                $verification = $this->verifier->verify(
+                    $partial,
+                    (int) $course->id,
+                    (string) $storedFile->get_contenthash()
+                );
+                $this->compareActivityCount((int) $course->id, $verification['activities']);
+            }
+            $sha256 = $verification['sha256'] ?? hash_file('sha256', $partial);
+
+            if (file_exists($destination)) {
+                throw new RuntimeException("El destino ya existe y no se sobrescribe: {$destination}");
+            }
+            if (!rename($partial, $destination)) {
+                throw new RuntimeException("No se pudo publicar el respaldo verificado en: {$destination}");
             }
             if (!chmod($destination, $this->fileMode)) {
                 $this->logger->warning('No se pudo aplicar el modo configurado al archivo.', [
@@ -126,13 +150,24 @@ final class BackupService
                 ]);
             }
 
+            if ($this->writeSha256) {
+                // Same format as sha256sum, so `sha256sum -c archivo.mbz.sha256` works.
+                $line = $sha256 . '  ' . basename($destination) . "\n";
+                if (file_put_contents($hashFile, $line, LOCK_EX) !== strlen($line)) {
+                    throw new RuntimeException("No se pudo escribir el archivo hash: {$hashFile}");
+                }
+                @chmod($hashFile, $this->fileMode);
+            }
+
             $completed = true;
 
             return new BackupResult(
                 $destination,
                 (int) $bytes,
                 microtime(true) - $startedAt,
-                $effectiveSettings
+                $effectiveSettings,
+                $sha256,
+                $verification
             );
         } finally {
             if ($storedFile instanceof \stored_file) {
@@ -148,9 +183,37 @@ final class BackupService
             if ($controller instanceof \backup_controller) {
                 $controller->destroy();
             }
-            if (!$completed && is_file($destination)) {
-                unlink($destination);
+            if (!$completed) {
+                foreach ([$partial, $destination, $hashFile] as $leftover) {
+                    if (is_file($leftover)) {
+                        @unlink($leftover);
+                    }
+                }
             }
+        }
+    }
+
+    /**
+     * Activities that Moodle can not back up (for example a plugin without backup support)
+     * are reported as a warning so they show up in the log and in the course listing.
+     */
+    private function compareActivityCount(int $courseId, int $activitiesInBackup): void
+    {
+        global $DB;
+
+        $activitiesInCourse = $DB->count_records_sql(
+            'SELECT COUNT(1)
+               FROM {course_modules} cm
+               JOIN {modules} m ON m.id = cm.module
+              WHERE cm.course = :courseid AND cm.deletioninprogress = 0 AND m.visible = 1',
+            ['courseid' => $courseId]
+        );
+        if ($activitiesInBackup < $activitiesInCourse) {
+            $this->logger->warning('El respaldo contiene menos actividades que el curso.', [
+                'courseid' => $courseId,
+                'activities_course' => $activitiesInCourse,
+                'activities_backup' => $activitiesInBackup,
+            ]);
         }
     }
 
