@@ -13,6 +13,7 @@ use Throwable;
  * - The copied file is byte-identical to the one Moodle produced (SHA-1 of Moodle's file pool).
  * - The archive can be read with Moodle's own packer (zip or tgz).
  * - moodle_backup.xml belongs to the expected course and declares users=0.
+ * - questions.xml is counted, so the caller can compare it with the course's question banks.
  * - VERIFY_LEVEL=full: every file in the archive is extracted, as a restore would do.
  */
 final class BackupVerifier
@@ -28,7 +29,7 @@ final class BackupVerifier
     }
 
     /**
-     * @return array{sha256:string, entries:int, activities:int, sections:int, level:string}
+     * @return array{sha256:string, entries:int, activities:int, sections:int, questions:int, level:string}
      */
     public function verify(string $archivePath, int $courseId, string $expectedSha1): array
     {
@@ -60,7 +61,7 @@ final class BackupVerifier
 
         $scratch = $this->makeScratchDirectory($courseId);
         try {
-            $onlyFiles = $this->level === self::LEVEL_FULL ? null : ['moodle_backup.xml'];
+            $onlyFiles = $this->level === self::LEVEL_FULL ? null : ['moodle_backup.xml', 'questions.xml'];
             $extracted = $packer->extract_to_pathname($archivePath, $scratch, $onlyFiles);
             if (!is_array($extracted)) {
                 throw new RuntimeException('Verificación fallida: Moodle no pudo extraer el .mbz.');
@@ -74,12 +75,14 @@ final class BackupVerifier
             }
 
             $manifest = $this->readManifest($scratch . '/moodle_backup.xml', $courseId);
+            $questions = $this->countQuestions($scratch . '/questions.xml');
 
             return [
                 'sha256' => $sha256,
                 'entries' => $entries,
                 'activities' => $manifest['activities'],
                 'sections' => $manifest['sections'],
+                'questions' => $questions,
                 'level' => $this->level,
             ];
         } finally {
@@ -159,6 +162,36 @@ final class BackupVerifier
             'sections' => isset($info->contents->sections)
                 ? count($info->contents->sections->section) : 0,
         ];
+    }
+
+    /** Question bank entries in questions.xml, read as a stream because the file can be large. */
+    private function countQuestions(string $path): int
+    {
+        if (!is_file($path)) {
+            return 0;
+        }
+        $reader = new \XMLReader();
+        if (!$reader->open($path, null, LIBXML_NONET)) {
+            throw new RuntimeException('Verificación fallida: no se puede leer questions.xml.');
+        }
+        $count = 0;
+        $previous = libxml_use_internal_errors(true);
+        try {
+            while ($reader->read()) {
+                if ($reader->nodeType === \XMLReader::ELEMENT && $reader->name === 'question_bank_entry') {
+                    $count++;
+                }
+            }
+            if (libxml_get_errors() !== []) {
+                throw new RuntimeException('Verificación fallida: questions.xml no es un XML válido.');
+            }
+        } finally {
+            libxml_clear_errors();
+            libxml_use_internal_errors($previous);
+            $reader->close();
+        }
+
+        return $count;
     }
 
     private function makeScratchDirectory(int $courseId): string

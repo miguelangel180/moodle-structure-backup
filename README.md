@@ -82,6 +82,8 @@ sudo chmod 0750 /srv/backups/moodle/plataforma1
 | `LOG_SUBDIRECTORY` | `_logs` | Subdirectorio de logs. |
 | `DIRECTORY_MODE` | `0750` | Permisos de directorios. |
 | `FILE_MODE` | `0640` | Permisos de `.mbz` y logs. |
+| `RUN_SUBDIRECTORY` | `true` | Cada ejecución crea su propio directorio `PREFIJO_AAAAMMDD_HHMMSS` dentro de `BACKUP_ROOT`. |
+| `RUN_DIRECTORY_PREFIX` | `Respaldo` | Prefijo de ese directorio. |
 | `MAX_PARALLEL` | `2` | Cursos respaldados al mismo tiempo, cada uno en su propio proceso. |
 | `COURSE_TIMEOUT_SECONDS` | `7200` | Tiempo máximo por curso; `0` lo desactiva. |
 | `RETRY_FAILED` | `1` | Reintentos de cada curso fallido al final del lote. |
@@ -192,7 +194,10 @@ Cada respaldo se escribe primero como `archivo.mbz.part` y solo se renombra a `.
 | La copia es idéntica al archivo generado por Moodle (SHA-1 del almacén de archivos) | sí | sí |
 | El `.mbz` se puede abrir con el empaquetador de Moodle y contiene `moodle_backup.xml` | sí | sí |
 | `moodle_backup.xml` corresponde al curso, es de tipo `course` y declara `users=0` | sí | sí |
+| Todas las preguntas de los bancos del curso (contexto del curso y de sus actividades) están en `questions.xml` | sí | sí |
 | Se extraen todos los archivos del `.mbz`, como en una restauración | no | sí |
+
+El banco de preguntas se incluye siempre (`questionbank=1`). Las preguntas de bancos compartidos (sistema o categoría) que usan los cuestionarios del curso también entran, por eso el respaldo puede tener más preguntas que el curso, nunca menos. Si faltan, con `REQUIRE_QUESTION_BANK=true` el curso falla; con `false` solo se advierte. La cantidad aparece en la columna `preguntas` del listado.
 
 Además, si el respaldo contiene menos actividades que el curso (por ejemplo, un plugin sin soporte de respaldo), se registra una advertencia en el log.
 
@@ -215,7 +220,7 @@ Cada ejecución, incluida `--dry-run`, genera `BACKUP_ROOT/_listados/listado_cur
 | `periodo_academico`, `carrera`, `semestre` | Según `PERIOD_SOURCE`, `CAREER_SOURCE` y `SEMESTER_SOURCE` |
 | `profesor_cedula`, `profesor_nombres`, `profesor_correo` | Usuarios con un rol de `TEACHER_ROLES` en el curso. Si hay varios, se separan con ` \| ` en el mismo orden en las tres columnas |
 | `archivo`, `tamano_bytes`, `sha256` | Respaldo de la ejecución, o el anterior si el curso se omitió |
-| `verificacion`, `actividades`, `duracion_segundos`, `detalle` | Resultado de la verificación, actividades en el respaldo y causa de un fallo |
+| `verificacion`, `actividades`, `preguntas`, `duracion_segundos`, `detalle` | Resultado de la verificación, actividades en el respaldo y causa de un fallo |
 
 Los valores predeterminados corresponden a la estructura `Periodo académico / Carrera / Semestre`, por ejemplo `Julio a Diciembre 2026 / Ingeniería en Sistemas / Primer Semestre`. El listado conserva los nombres originales, con tildes; solo los directorios y archivos se normalizan.
 
@@ -237,13 +242,15 @@ Si se procesa la categoría padre `Julio a Diciembre 2026`, un resultado posible
 
 ```text
 BACKUP_ROOT/
-├── Julio_a_Diciembre_2026/
-│   └── Ingenieria_en_Sistemas/
-│       └── Primer_Semestre/
-│           ├── Matematica_Basica-Paralelo_A_20260828_231530.mbz
-│           └── Matematica_Basica-Paralelo_A_20260828_231530.mbz.sha256
-├── _listados/
-│   └── listado_cursos_20260828_231500.csv
+├── Respaldo_20260828_231500/
+│   ├── listado_cursos_20260828_231500.csv
+│   └── Julio_a_Diciembre_2026/
+│       └── Ingenieria_en_Sistemas/
+│           └── Primer_Semestre/
+│               ├── Matematica_Basica-Paralelo_A_20260828_231530.mbz
+│               └── Matematica_Basica-Paralelo_A_20260828_231530.mbz.sha256
+├── Respaldo_20260904_013000/        (siguiente ejecución)
+├── _listados/                       (listados de --dry-run)
 ├── _estado/
 │   └── estado.json
 └── _logs/
@@ -262,7 +269,9 @@ Normalización aplicada:
 - Cada archivo recibe `_YYYYMMDD_HHMMSS.mbz`.
 - Una colisión excepcional del archivo en el mismo segundo recibe además `_2`, `_3`, etc.; nunca se sobrescribe silenciosamente.
 
-Al seleccionar una categoría padre, la primera carpeta es esa categoría. No se anteponen ancestros externos al alcance solicitado.
+Cada ejecución escribe en un directorio nuevo `Respaldo_AAAAMMDD_HHMMSS`, con la fecha y hora de inicio, así que ejecutar dos veces nunca mezcla archivos. `--resume` continúa en el directorio de la ejecución que reanuda. Con `RUN_SUBDIRECTORY=false` se vuelve al comportamiento anterior: el árbol de categorías directamente en `BACKUP_ROOT`.
+
+Al seleccionar una categoría padre, la primera carpeta dentro del directorio de la ejecución es esa categoría. No se anteponen ancestros externos al alcance solicitado.
 
 ## Privacidad y contenido estructural
 
@@ -304,6 +313,12 @@ Cada ejecución crea un log en `BACKUP_ROOT/LOG_SUBDIRECTORY`. El resumen contie
 | `2` | Lote completado con uno o más cursos fallidos. |
 
 Un archivo de bloqueo dentro de `BACKUP_ROOT` impide dos ejecuciones simultáneas sobre el mismo destino.
+
+Un curso que falla y se va a reintentar se registra como `WARN`. Solo los cursos que quedan fallidos se registran como `ERROR`, y al final del log aparece la sección `CURSOS FALLIDOS` con la causa de cada uno. Para verlos:
+
+```bash
+grep -A200 "CURSOS FALLIDOS" /srv/backups/moodle/plataforma1/_logs/respaldo_moodle_AAAAMMDD_HHMMSS.log
+```
 
 Las salidas de PHP de cada proceso de curso no se mezclan en el log: el proceso principal copia los mensajes de cada curso al terminarlo. Si un proceso muere sin resultado, el log incluye las últimas líneas que escribió.
 

@@ -40,6 +40,7 @@ final class CourseListing
         'sha256' => 'sha256',
         'verification' => 'verificacion',
         'activities' => 'actividades',
+        'questions' => 'preguntas',
         'duration' => 'duracion_segundos',
         'detail' => 'detalle',
     ];
@@ -79,6 +80,7 @@ final class CourseListing
             'sha256' => '',
             'verification' => '',
             'activities' => '',
+            'questions' => '',
             'duration' => '',
             'detail' => '',
         ];

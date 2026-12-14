@@ -84,10 +84,11 @@ final class StateStore
     }
 
     /** @param array<int, true> $alreadyDone */
-    public function beginRun(string $runId, ?int $categoryId, array $alreadyDone): void
+    public function beginRun(string $runId, ?int $categoryId, array $alreadyDone, string $directory = ''): void
     {
         $this->data['run'] = [
             'id' => $runId,
+            'directory' => $directory,
             'categoryid' => $categoryId,
             'started' => time(),
             'finished' => false,

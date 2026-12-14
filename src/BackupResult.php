@@ -8,7 +8,7 @@ final class BackupResult
 {
     /**
      * @param array<string, int|string|bool> $effectiveSettings
-     * @param array{sha256:string, entries:int, activities:int, sections:int, level:string}|null $verification
+     * @param array{sha256:string, entries:int, activities:int, sections:int, questions:int, level:string}|null $verification
      */
     public function __construct(
         public string $path,

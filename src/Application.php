@@ -13,6 +13,12 @@ final class Application
     /** Set by STOP_ON_ERROR: no more courses are started. */
     private bool $stopped = false;
 
+    /** @var list<array{courseid:int, course:string, error:string}> final failures, listed at the end of the log */
+    private array $failures = [];
+
+    /** Where this run writes its .mbz tree: BACKUP_ROOT or BACKUP_ROOT/<prefix>_<timestamp>. */
+    private string $runRoot = '';
+
     public function __construct(
         private Config $config,
         private \moodle_database $database,
@@ -133,6 +139,25 @@ final class Application
                 }
             }
 
+            // Each run writes into its own directory, so running twice never mixes files.
+            // --resume continues in the directory of the run it resumes.
+            $this->runRoot = $this->config->backupRoot;
+            if ($this->config->runSubdirectory) {
+                $previousDirectory = (string) ($state->previousRun()['directory'] ?? '');
+                if ($alreadyDone !== [] && $previousDirectory !== '' && is_dir($previousDirectory)) {
+                    $this->runRoot = $previousDirectory;
+                } else {
+                    $this->runRoot = Filesystem::uniqueFilePath(
+                        $this->config->backupRoot,
+                        $this->config->runDirectoryPrefix . '_' . $runTimestamp
+                    );
+                }
+                $logger->info('Directorio de esta ejecución.', [
+                    'directory' => $this->runRoot,
+                    'created' => !$dryRun && !is_dir($this->runRoot),
+                ]);
+            }
+
             $changeDetector = $onlyModified ? new ChangeDetector($this->database, $logger) : null;
             $jobs = [];
             foreach ($selection->courses as $course) {
@@ -194,16 +219,25 @@ final class Application
             if ($dryRun) {
                 $this->simulate($jobs, $listing, $summary, $logger, $sanitizer);
             } else {
-                $state->beginRun($runTimestamp, $categoryId, $alreadyDone);
+                Filesystem::ensureDirectory($this->runRoot, $this->config->directoryMode);
+                $state->beginRun($runTimestamp, $categoryId, $alreadyDone, $this->runRoot);
                 $this->execute($jobs, $listing, $summary, $logger, $sanitizer, $state, $maxParallel, $moodleTemp);
             }
 
+            // The listing goes inside the run directory; a dry run creates no directory, so its
+            // listing goes to LISTING_SUBDIRECTORY.
             $listingPath = Filesystem::uniqueFilePath(
-                $listingDirectory,
+                $dryRun || !$this->config->runSubdirectory ? $listingDirectory : $this->runRoot,
                 'listado_cursos_' . $runTimestamp . ($dryRun ? '_dry-run' : '') . '.csv'
             );
             $listing->write($listingPath, $this->config->fileMode);
 
+            if ($this->failures !== []) {
+                $logger->separator('CURSOS FALLIDOS');
+                foreach ($this->failures as $failure) {
+                    $logger->error('Curso fallido', $failure);
+                }
+            }
             $summary->writeTo($logger, microtime(true) - $startedAt, $dryRun);
             $logger->info('Listado general de cursos.', array_merge(['file' => $listingPath], $listing->counts()));
             if (!$dryRun && !$this->stopped) {
@@ -235,7 +269,7 @@ final class Application
         $total = count($jobs);
         foreach ($jobs as $index => $job) {
             $course = $job['course'];
-            $directory = $this->config->backupRoot . DIRECTORY_SEPARATOR . $job['relative'];
+            $directory = $this->runRoot . DIRECTORY_SEPARATOR . $job['relative'];
             $filename = $sanitizer->sanitize((string) $course->fullname) . '_' . date('Ymd_His') . '.mbz';
             $plannedPath = Filesystem::uniqueFilePath($directory, $filename, $plannedPaths);
             $plannedPaths[$plannedPath] = true;
@@ -307,7 +341,7 @@ final class Application
             while (!$this->stopped && $queue !== [] && $pool->hasCapacity()) {
                 $job = array_shift($queue);
                 $course = $job['course'];
-                $directory = $this->config->backupRoot . DIRECTORY_SEPARATOR . $job['relative'];
+                $directory = $this->runRoot . DIRECTORY_SEPARATOR . $job['relative'];
                 try {
                     Filesystem::assertFreeSpace($this->config->backupRoot, $this->config->minimumFreeBytes);
                     Filesystem::assertFreeSpace($moodleTemp, $this->config->minimumFreeBytes);
@@ -375,6 +409,7 @@ final class Application
                         'sha256' => (string) $result['sha256'],
                         'verification' => $verification !== [] ? 'OK (' . $verification['level'] . ')' : 'no',
                         'activities' => $verification['activities'] ?? '',
+                        'questions' => $verification['questions'] ?? '',
                         'duration' => round((float) $result['duration'], 1),
                         'detail' => $job['attempt'] > 1 ? 'Correcto en el reintento.' : '',
                     ]);
@@ -386,6 +421,7 @@ final class Application
                         'archive_entries' => $verification['entries'] ?? null,
                         'activities' => $verification['activities'] ?? null,
                         'sections' => $verification['sections'] ?? null,
+                        'questions' => $verification['questions'] ?? null,
                         'duration_seconds' => round((float) $result['duration'], 2),
                         'memory_peak_mb' => round(((int) ($result['memory_peak'] ?? 0)) / 1048576, 1),
                         'effective_settings' => json_encode(
@@ -437,14 +473,23 @@ final class Application
         array &$retries
     ): void {
         $canRetry = $job['attempt'] <= $this->config->retryFailed && !$this->config->stopOnError;
-        $logger->error($canRetry
-            ? 'Falló el respaldo del curso; se reintentará al final.'
-            : 'Falló el respaldo del curso; se conserva el resto del lote.', [
+        $context = [
             'courseid' => $job['courseid'],
             'course' => (string) $job['course']->fullname,
             'attempt' => $job['attempt'],
             'error' => $message,
-        ]);
+        ];
+        // A first failure that will be retried is a warning; ERROR is only for courses that end failed.
+        if ($canRetry) {
+            $logger->warning('Falló el respaldo del curso; se reintentará al final.', $context);
+        } else {
+            $logger->error('Falló el respaldo del curso; se conserva el resto del lote.', $context);
+            $this->failures[] = [
+                'courseid' => (int) $job['courseid'],
+                'course' => (string) $job['course']->fullname,
+                'error' => $message,
+            ];
+        }
 
         if ($canRetry) {
             $job['attempt']++;

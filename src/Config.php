@@ -24,6 +24,8 @@ final class Config
     public int $minimumFreeBytes;
     public int $maximumNameLength;
     public int $maxParallel;
+    public bool $runSubdirectory;
+    public string $runDirectoryPrefix;
     public int $courseTimeoutSeconds;
     public int $retryFailed;
     public string $verifyLevel;
@@ -74,6 +76,13 @@ final class Config
         $config->fileMode = self::octalMode($values, 'FILE_MODE', '0640');
         $config->minimumFreeBytes = self::nonNegativeInt($values, 'MINIMUM_FREE_SPACE_MB', 0) * 1024 * 1024;
         $config->maximumNameLength = self::boundedInt($values, 'MAXIMUM_NAME_LENGTH', 180, 40, 220);
+        $config->runSubdirectory = self::boolean($values, 'RUN_SUBDIRECTORY', true);
+        $config->runDirectoryPrefix = trim((string) ($values['RUN_DIRECTORY_PREFIX'] ?? 'Respaldo'));
+        if (!preg_match('/^[A-Za-z0-9_\-]{1,60}$/', $config->runDirectoryPrefix)) {
+            throw new InvalidArgumentException(
+                'RUN_DIRECTORY_PREFIX solo puede contener letras sin tildes, números, guion y guion bajo.'
+            );
+        }
         $config->maxParallel = self::boundedInt($values, 'MAX_PARALLEL', 2, 1, 32);
         $config->courseTimeoutSeconds = self::nonNegativeInt($values, 'COURSE_TIMEOUT_SECONDS', 7200);
         $config->retryFailed = self::boundedInt($values, 'RETRY_FAILED', 1, 0, 5);

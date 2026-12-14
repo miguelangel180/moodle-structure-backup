@@ -134,6 +134,7 @@ final class BackupService
                     (string) $storedFile->get_contenthash()
                 );
                 $this->compareActivityCount((int) $course->id, $verification['activities']);
+                $this->assertQuestionBank((int) $course->id, $verification['questions']);
             }
             $sha256 = $verification['sha256'] ?? hash_file('sha256', $partial);
 
@@ -215,6 +216,41 @@ final class BackupService
                 'activities_backup' => $activitiesInBackup,
             ]);
         }
+    }
+
+    /**
+     * Every question stored in the course's own banks (course context and its activities)
+     * must be in the backup. Questions from shared banks used by quizzes are added by Moodle,
+     * so the backup may hold more, never fewer.
+     */
+    private function assertQuestionBank(int $courseId, int $questionsInBackup): void
+    {
+        global $DB;
+
+        $context = \context_course::instance($courseId);
+        $questionsInCourse = $DB->count_records_sql(
+            'SELECT COUNT(1)
+               FROM {question_bank_entries} qbe
+               JOIN {question_categories} qc ON qc.id = qbe.questioncategoryid
+               JOIN {context} ctx ON ctx.id = qc.contextid
+              WHERE ctx.id = :contextid OR ' . $DB->sql_like('ctx.path', ':pathprefix'),
+            ['contextid' => $context->id, 'pathprefix' => $context->path . '/%']
+        );
+
+        if ($questionsInBackup < $questionsInCourse) {
+            $message = "El respaldo contiene {$questionsInBackup} preguntas y los bancos del curso tienen " .
+                "{$questionsInCourse}.";
+            if ($this->requireQuestionBank) {
+                throw new RuntimeException('Verificación fallida: faltan preguntas. ' . $message);
+            }
+            $this->logger->warning('Faltan preguntas en el respaldo.', ['courseid' => $courseId, 'detail' => $message]);
+            return;
+        }
+        $this->logger->info('Banco de preguntas verificado.', [
+            'courseid' => $courseId,
+            'questions_course' => $questionsInCourse,
+            'questions_backup' => $questionsInBackup,
+        ]);
     }
 
     private function applySetting(object $plan, string $name, int|string $desiredValue, bool $required): void
