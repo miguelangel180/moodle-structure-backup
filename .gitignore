@@ -1,0 +1,4 @@
+.env_respaldos
+*.log
+*.mbz
+.phpunit.result.cache
