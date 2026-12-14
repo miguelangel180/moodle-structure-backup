@@ -44,8 +44,9 @@ final class PathSanitizer
         }
 
         $name = preg_replace('/\s+/u', '_', $name) ?? '';
-        $name = preg_replace('/[^A-Za-z0-9_()\-]+/', '_', $name) ?? '';
+        $name = preg_replace('/[^A-Za-z0-9_\-]+/', '_', $name) ?? '';
         $name = preg_replace('/_+/', '_', $name) ?? '';
+        $name = preg_replace('/_?-_?/', '-', $name) ?? '';
         $name = trim($name, '_-');
 
         if ($name === '') {

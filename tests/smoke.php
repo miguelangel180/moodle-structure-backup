@@ -28,7 +28,7 @@ function assertMatches(string $pattern, string $actual, string $message): void
 
 $sanitizer = new PathSanitizer(180);
 assertSameValue(
-    'Arbol_Nino_Util_(A-1)',
+    'Arbol_Nino_Util_A-1',
     $sanitizer->sanitize('Árbol Niño Ütil (A-1)'),
     'Debe eliminar tildes y reemplazar espacios.'
 );
@@ -38,7 +38,7 @@ assertSameValue(
     'Debe eliminar comillas y sustituir caracteres especiales.'
 );
 assertMatches(
-    '/^[A-Za-z0-9_()\-]+$/',
+    '/^[A-Za-z0-9_\-]+$/',
     $sanitizer->sanitize('Teoría & Comunicación'),
     'Solo debe producir caracteres permitidos.'
 );
@@ -68,8 +68,10 @@ mkdir($scratch, 0700, true);
 $listing = new CourseListing('/srv/backups/plataforma', ';');
 $listing->addCourse(
     (object) ['id' => 10, 'shortname' => '=CMD()', 'fullname' => 'Teoría; "Comunicación"', 'visible' => 1],
-    'Facultad / Carrera',
-    '2026-2',
+    'Periodo / Carrera / Primer Semestre',
+    'Julio a Diciembre 2026',
+    'Carrera',
+    'Primer Semestre',
     [
         ['id' => '1700000001', 'name' => 'Ana Pérez', 'email' => 'ana@example.edu.ec'],
         ['id' => '1700000002', 'name' => 'Luis Núñez', 'email' => 'luis@example.edu.ec'],
@@ -85,8 +87,9 @@ $row = str_getcsv($lines[1], ';', '"', '');
 assertSameValue('RESPALDADO', $row[0], 'El estado debe actualizarse.');
 assertSameValue("'=CMD()", $row[2], 'Una celda que empieza con = no debe ejecutarse como fórmula.');
 assertSameValue('Teoría; "Comunicación"', $row[3], 'Separador y comillas deben quedar escapados.');
-assertSameValue('1700000001 | 1700000002', $row[7], 'Las cédulas de varios profesores van en orden.');
-assertSameValue('Facultad/curso.mbz', $row[10], 'La ruta del archivo es relativa a BACKUP_ROOT.');
+assertSameValue('Julio a Diciembre 2026', $row[5], 'El periodo va en su columna.');
+assertSameValue('1700000001 | 1700000002', $row[9], 'Las cédulas de varios profesores van en orden.');
+assertSameValue('Facultad/curso.mbz', $row[12], 'La ruta del archivo es relativa a BACKUP_ROOT.');
 
 // Estado: éxito, reanudación y persistencia.
 $state = StateStore::open($scratch, 0640);

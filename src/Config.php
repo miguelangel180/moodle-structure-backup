@@ -33,6 +33,8 @@ final class Config
     public string $teacherIdField;
     public bool $excludeSiteAdmins;
     public string $semesterSource;
+    public string $periodSource;
+    public string $careerSource;
     public string $listingDelimiter;
     public string $listingSubdirectory;
     public string $stateSubdirectory;
@@ -83,7 +85,9 @@ final class Config
         ), static fn (string $role): bool => $role !== ''));
         $config->teacherIdField = trim((string) ($values['TEACHER_ID_FIELD'] ?? 'idnumber'));
         $config->excludeSiteAdmins = self::boolean($values, 'TEACHER_EXCLUDE_SITE_ADMINS', true);
-        $config->semesterSource = trim((string) ($values['SEMESTER_SOURCE'] ?? 'customfield:semestre'));
+        $config->periodSource = trim((string) ($values['PERIOD_SOURCE'] ?? 'category_level:1'));
+        $config->careerSource = trim((string) ($values['CAREER_SOURCE'] ?? 'category_level:2'));
+        $config->semesterSource = trim((string) ($values['SEMESTER_SOURCE'] ?? 'category_level:3'));
         $config->listingDelimiter = (string) ($values['LISTING_DELIMITER'] ?? ';');
         $config->listingSubdirectory = trim((string) ($values['LISTING_SUBDIRECTORY'] ?? '_listados'));
         $config->stateSubdirectory = trim((string) ($values['STATE_SUBDIRECTORY'] ?? '_estado'));
@@ -101,16 +105,18 @@ final class Config
                 'TEACHER_ID_FIELD debe ser idnumber, username, email o profile_field:NOMBRE_CORTO.'
             );
         }
-        if (!preg_match('/^(none|category|category_level:[1-9][0-9]?|customfield:[A-Za-z0-9_]+|shortname_regex:.+)$/',
-            $config->semesterSource)) {
-            throw new InvalidArgumentException(
-                'SEMESTER_SOURCE debe ser none, category, category_level:N, customfield:NOMBRE_CORTO ' .
-                'o shortname_regex:/EXPRESION/.'
-            );
-        }
-        if (str_starts_with($config->semesterSource, 'shortname_regex:')
-            && @preg_match(substr($config->semesterSource, 16), '') === false) {
-            throw new InvalidArgumentException('SEMESTER_SOURCE contiene una expresión regular inválida.');
+        foreach (['PERIOD_SOURCE' => $config->periodSource, 'CAREER_SOURCE' => $config->careerSource,
+                     'SEMESTER_SOURCE' => $config->semesterSource] as $key => $source) {
+            if (!preg_match('/^(none|category|category_level:[1-9][0-9]?|customfield:[A-Za-z0-9_]+|shortname_regex:.+)$/',
+                $source)) {
+                throw new InvalidArgumentException(
+                    "{$key} debe ser none, category, category_level:N, customfield:NOMBRE_CORTO " .
+                    'o shortname_regex:/EXPRESION/.'
+                );
+            }
+            if (str_starts_with($source, 'shortname_regex:') && @preg_match(substr($source, 16), '') === false) {
+                throw new InvalidArgumentException("{$key} contiene una expresión regular inválida.");
+            }
         }
         if ($config->listingDelimiter === '\\t') {
             $config->listingDelimiter = "\t";

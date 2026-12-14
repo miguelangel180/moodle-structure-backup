@@ -51,7 +51,7 @@ final class Filesystem
         $base = pathinfo($filename, PATHINFO_FILENAME);
         $counter = 2;
         do {
-            $candidate = $directory . DIRECTORY_SEPARATOR . $base . '_(' . $counter . ')' .
+            $candidate = $directory . DIRECTORY_SEPARATOR . $base . '_' . $counter .
                 ($extension !== '' ? '.' . $extension : '');
             $counter++;
         } while (file_exists($candidate) || isset($reservedPaths[$candidate]));

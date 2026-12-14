@@ -90,7 +90,9 @@ sudo chmod 0750 /srv/backups/moodle/plataforma1
 | `TEACHER_ROLES` | `editingteacher` | Roles que cuentan como profesor en el listado. |
 | `TEACHER_ID_FIELD` | `idnumber` | Campo con la cédula: `idnumber`, `username`, `email` o `profile_field:NOMBRE`. |
 | `TEACHER_EXCLUDE_SITE_ADMINS` | `true` | Omite a los administradores del sitio en el listado. |
-| `SEMESTER_SOURCE` | `customfield:semestre` | Origen del semestre; ver *Listado general*. |
+| `PERIOD_SOURCE` | `category_level:1` | Origen del periodo académico; ver *Listado general*. |
+| `CAREER_SOURCE` | `category_level:2` | Origen de la carrera. |
+| `SEMESTER_SOURCE` | `category_level:3` | Origen del semestre. |
 | `LISTING_DELIMITER` | `;` | Separador del CSV. |
 | `LISTING_SUBDIRECTORY` | `_listados` | Subdirectorio de listados. |
 | `STATE_SUBDIRECTORY` | `_estado` | Subdirectorio del estado para `--resume` y `--only-modified`. |
@@ -210,14 +212,16 @@ Cada ejecución, incluida `--dry-run`, genera `BACKUP_ROOT/_listados/listado_cur
 | `estado` | `RESPALDADO`, `SIN_CAMBIOS`, `YA_RESPALDADO`, `FALLIDO`, `SIMULADO` o `NO_PROCESADO` |
 | `id_curso`, `nombre_corto`, `nombre_completo`, `visible` | Datos del curso |
 | `categoria` | Ruta completa de categorías, por ejemplo `Facultad / Carrera / Semestre` |
-| `semestre` | Según `SEMESTER_SOURCE` |
+| `periodo_academico`, `carrera`, `semestre` | Según `PERIOD_SOURCE`, `CAREER_SOURCE` y `SEMESTER_SOURCE` |
 | `profesor_cedula`, `profesor_nombres`, `profesor_correo` | Usuarios con un rol de `TEACHER_ROLES` en el curso. Si hay varios, se separan con ` \| ` en el mismo orden en las tres columnas |
 | `archivo`, `tamano_bytes`, `sha256` | Respaldo de la ejecución, o el anterior si el curso se omitió |
 | `verificacion`, `actividades`, `duracion_segundos`, `detalle` | Resultado de la verificación, actividades en el respaldo y causa de un fallo |
 
-`SEMESTER_SOURCE` admite:
+Los valores predeterminados corresponden a la estructura `Periodo académico / Carrera / Semestre`, por ejemplo `Julio a Diciembre 2026 / Ingeniería en Sistemas / Primer Semestre`. El listado conserva los nombres originales, con tildes; solo los directorios y archivos se normalizan.
 
-- `customfield:semestre`: campo personalizado de curso con ese nombre corto (texto o menú).
+`PERIOD_SOURCE`, `CAREER_SOURCE` y `SEMESTER_SOURCE` admiten:
+
+- `customfield:NOMBRE_CORTO`: campo personalizado de curso con ese nombre corto (texto o menú).
 - `category_level:N`: nombre de la categoría del nivel N, contando desde 1 en la raíz.
 - `category`: nombre de la categoría directa del curso.
 - `shortname_regex:/EXPRESION/`: primer grupo capturado del nombre corto, por ejemplo `shortname_regex:/-(20\d\d-[12])$/`.
@@ -229,14 +233,15 @@ El listado contiene datos personales de los profesores: se crea con `FILE_MODE` 
 
 ## Organización y nombres
 
-Si se procesa la categoría padre `Facultad de Educación`, un resultado posible es:
+Si se procesa la categoría padre `Julio a Diciembre 2026`, un resultado posible es:
 
 ```text
 BACKUP_ROOT/
-├── Facultad_de_Educacion/
-│   └── Carrera_de_Comunicacion/
-│       ├── Teorias_de_la_Comunicacion_20260828_231530.mbz
-│       └── Teorias_de_la_Comunicacion_20260828_231530.mbz.sha256
+├── Julio_a_Diciembre_2026/
+│   └── Ingenieria_en_Sistemas/
+│       └── Primer_Semestre/
+│           ├── Matematica_Basica-Paralelo_A_20260828_231530.mbz
+│           └── Matematica_Basica-Paralelo_A_20260828_231530.mbz.sha256
 ├── _listados/
 │   └── listado_cursos_20260828_231500.csv
 ├── _estado/
@@ -251,10 +256,11 @@ Normalización aplicada:
 - Las tildes, diéresis y la `ñ` se transliteran: `á → a`, `ü → u`, `ñ → n`.
 - Se eliminan comillas.
 - Los demás caracteres especiales se sustituyen por `_`.
-- Solo quedan letras ASCII, números, `_`, `-` y paréntesis.
+- Los paréntesis y demás signos se sustituyen por `_`; un guion rodeado de espacios queda como `-`.
+- Solo quedan letras ASCII sin tildes, números, `_` y `-`. Ejemplo: `Matemática Básica – Paralelo “A”` → `Matematica_Basica-Paralelo_A`.
 - Una categoría hermana cuyo nombre normalizado colisione recibe `_YYYYMMDD_HHMMSS`.
 - Cada archivo recibe `_YYYYMMDD_HHMMSS.mbz`.
-- Una colisión excepcional del archivo en el mismo segundo recibe además `_(2)`, `_(3)`, etc.; nunca se sobrescribe silenciosamente.
+- Una colisión excepcional del archivo en el mismo segundo recibe además `_2`, `_3`, etc.; nunca se sobrescribe silenciosamente.
 
 Al seleccionar una categoría padre, la primera carpeta es esa categoría. No se anteponen ancestros externos al alcance solicitado.
 

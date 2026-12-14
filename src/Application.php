@@ -94,7 +94,11 @@ final class Application
                 $selection->categories,
                 $this->config->teacherRoles,
                 $this->config->teacherIdField,
-                $this->config->semesterSource,
+                [
+                    'period' => $this->config->periodSource,
+                    'career' => $this->config->careerSource,
+                    'semester' => $this->config->semesterSource,
+                ],
                 $logger,
                 $this->config->excludeSiteAdmins
             );
@@ -105,7 +109,9 @@ final class Application
                 $listing->addCourse(
                     $course,
                     $metadata->categoryPath((int) $course->category),
-                    $metadata->semester((int) $course->id),
+                    $metadata->value('period', (int) $course->id),
+                    $metadata->value('career', (int) $course->id),
+                    $metadata->value('semester', (int) $course->id),
                     $metadata->teachers((int) $course->id)
                 );
             }

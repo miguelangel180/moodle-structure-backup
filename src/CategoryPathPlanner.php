@@ -61,7 +61,7 @@ final class CategoryPathPlanner
                 $resolved = $baseName . '_' . $this->runTimestamp;
                 $counter = 2;
                 while (isset($used[$resolved]) && $used[$resolved] !== $categoryId) {
-                    $resolved = $baseName . '_' . $this->runTimestamp . '_(' . $counter . ')';
+                    $resolved = $baseName . '_' . $this->runTimestamp . '_' . $counter;
                     $counter++;
                 }
             }

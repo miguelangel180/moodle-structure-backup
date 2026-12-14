@@ -46,7 +46,7 @@ No almacenar credenciales. Cargar `config.php` de Moodle y usar `$CFG` y `$DB`.
 - Convertir vocales con tilde o diéresis y la `ñ` a letras ASCII sin signo diacrítico.
 - Eliminar comillas simples, dobles y tipográficas.
 - Sustituir cualquier otro carácter especial por `_`.
-- Permitir únicamente `A-Z`, `a-z`, `0-9`, `_`, `-`, `(` y `)`.
+- Permitir únicamente `A-Z`, `a-z`, `0-9`, `_` y `-`.
 - Colapsar guiones bajos repetidos.
 - Limitar de forma segura la longitud sin perder la unicidad.
 

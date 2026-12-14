@@ -7,7 +7,7 @@ namespace MoodleStructureBackup;
 use RuntimeException;
 
 /**
- * General list of the run's courses: one row per course with its category, semester,
+ * General list of the run's courses: one row per course with its category, period, career, semester,
  * teachers, backup file, size, SHA-256 and verification result.
  *
  * UTF-8 with BOM and ";" by default, so Excel in Spanish opens it with accents and columns.
@@ -28,6 +28,8 @@ final class CourseListing
         'shortname' => 'nombre_corto',
         'fullname' => 'nombre_completo',
         'category' => 'categoria',
+        'period' => 'periodo_academico',
+        'career' => 'carrera',
         'semester' => 'semestre',
         'visible' => 'visible',
         'teacher_ids' => 'profesor_cedula',
@@ -50,7 +52,14 @@ final class CourseListing
     }
 
     /** @param list<array{id:string, name:string, email:string}> $teachers */
-    public function addCourse(\stdClass $course, string $categoryPath, string $semester, array $teachers): void
+    public function addCourse(
+        \stdClass $course,
+        string $categoryPath,
+        string $period,
+        string $career,
+        string $semester,
+        array $teachers
+    ): void
     {
         $this->rows[(int) $course->id] = [
             'estado' => self::STATUS_NOT_PROCESSED,
@@ -58,6 +67,8 @@ final class CourseListing
             'shortname' => (string) $course->shortname,
             'fullname' => (string) $course->fullname,
             'category' => $categoryPath,
+            'period' => $period,
+            'career' => $career,
             'semester' => $semester,
             'visible' => (bool) $course->visible ? 'si' : 'no',
             'teacher_ids' => implode(' | ', array_column($teachers, 'id')),

@@ -12,8 +12,8 @@ use Throwable;
  */
 final class CourseMetadata
 {
-    /** @var array<int, string> */
-    private array $semesters = [];
+    /** @var array<string, array<int, string>> values per field: period, career, semester */
+    private array $values = [];
 
     /** @var array<int, list<array{id:string, name:string, email:string}>> */
     private array $teachers = [];
@@ -27,13 +27,14 @@ final class CourseMetadata
     /**
      * @param array<int, \stdClass> $categories
      * @param list<string> $teacherRoles
+     * @param array<string, string> $sources field => source, e.g. ['semester' => 'category_level:3']
      */
     public function __construct(
         private \moodle_database $database,
         private array $categories,
         private array $teacherRoles,
         private string $teacherIdField,
-        private string $semesterSource,
+        private array $sources,
         private Logger $logger,
         private bool $excludeSiteAdmins = true
     ) {
@@ -56,7 +57,9 @@ final class CourseMetadata
             $this->loadTeachers($chunk);
         }
 
-        $this->loadSemesters($courses);
+        foreach ($this->sources as $field => $source) {
+            $this->values[$field] = $this->resolve($courses, $source);
+        }
     }
 
     public function hasGroups(int $courseId): bool
@@ -64,9 +67,10 @@ final class CourseMetadata
         return isset($this->coursesWithGroups[$courseId]);
     }
 
-    public function semester(int $courseId): string
+    /** Value of a listing field (period, career, semester) for a course. */
+    public function value(string $field, int $courseId): string
     {
-        return $this->semesters[$courseId] ?? '';
+        return $this->values[$field][$courseId] ?? '';
     }
 
     /** @return list<array{id:string, name:string, email:string}> */
@@ -159,27 +163,29 @@ final class CourseMetadata
         }
     }
 
-    /** @param list<\stdClass> $courses */
-    private function loadSemesters(array $courses): void
+    /**
+     * @param list<\stdClass> $courses
+     * @return array<int, string>
+     */
+    private function resolve(array $courses, string $sourceSpec): array
     {
-        [$source, $argument] = array_pad(explode(':', $this->semesterSource, 2), 2, '');
+        [$source, $argument] = array_pad(explode(':', $sourceSpec, 2), 2, '');
+        $values = [];
 
         switch ($source) {
-            case 'none':
-                return;
             case 'category':
                 foreach ($courses as $course) {
-                    $this->semesters[(int) $course->id] = trim((string) $this->categories[(int) $course->category]->name);
+                    $values[(int) $course->id] = trim((string) $this->categories[(int) $course->category]->name);
                 }
-                return;
+                break;
             case 'category_level':
                 $level = (int) $argument;
                 foreach ($courses as $course) {
                     $ids = $this->categoryIds((int) $course->category);
                     $id = $ids[$level - 1] ?? null;
-                    $this->semesters[(int) $course->id] = $id !== null ? trim((string) $this->categories[$id]->name) : '';
+                    $values[(int) $course->id] = $id !== null ? trim((string) $this->categories[$id]->name) : '';
                 }
-                return;
+                break;
             case 'shortname_regex':
                 foreach ($courses as $course) {
                     $matches = [];
@@ -187,18 +193,24 @@ final class CourseMetadata
                     if (preg_match($argument, (string) $course->shortname, $matches)) {
                         $value = $matches[1] ?? $matches[0];
                     }
-                    $this->semesters[(int) $course->id] = trim((string) $value);
+                    $values[(int) $course->id] = trim((string) $value);
                 }
-                return;
+                break;
             case 'customfield':
-                $this->loadSemesterFromCustomField($courses, $argument);
-                return;
+                $values = $this->resolveCustomField($courses, $argument, $sourceSpec);
+                break;
         }
+
+        return $values;
     }
 
-    /** @param list<\stdClass> $courses */
-    private function loadSemesterFromCustomField(array $courses, string $shortname): void
+    /**
+     * @param list<\stdClass> $courses
+     * @return array<int, string>
+     */
+    private function resolveCustomField(array $courses, string $shortname, string $sourceSpec): array
     {
+        $values = [];
         try {
             $handler = \core_course\customfield\course_handler::create();
             $fieldExists = false;
@@ -208,10 +220,10 @@ final class CourseMetadata
                 }
             }
             if (!$fieldExists) {
-                $this->logger->warning('No existe el campo personalizado de curso para el semestre; la columna quedará vacía.', [
-                    'semester_source' => $this->semesterSource,
+                $this->logger->warning('No existe el campo personalizado de curso indicado; la columna quedará vacía.', [
+                    'source' => $sourceSpec,
                 ]);
-                return;
+                return [];
             }
 
             $ids = array_map(static fn (\stdClass $course): int => (int) $course->id, $courses);
@@ -222,7 +234,7 @@ final class CourseMetadata
                             continue;
                         }
                         $value = $data->export_value();
-                        $this->semesters[(int) $courseId] = trim(html_entity_decode(
+                        $values[(int) $courseId] = trim(html_entity_decode(
                             strip_tags((string) $value),
                             ENT_QUOTES | ENT_HTML5,
                             'UTF-8'
@@ -231,11 +243,13 @@ final class CourseMetadata
                 }
             }
         } catch (Throwable $exception) {
-            $this->logger->warning('No se pudo leer el semestre desde el campo personalizado.', [
-                'semester_source' => $this->semesterSource,
+            $this->logger->warning('No se pudo leer el campo personalizado de curso.', [
+                'source' => $sourceSpec,
                 'error' => $exception->getMessage(),
             ]);
         }
+
+        return $values;
     }
 
     /** @return list<int> */
