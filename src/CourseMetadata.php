@@ -18,6 +18,9 @@ final class CourseMetadata
     /** @var array<int, list<array{id:string, name:string, email:string}>> */
     private array $teachers = [];
 
+    /** @var array<int, list<array{role:string, rolename:string, id:string, name:string, email:string}>> */
+    private array $roleAssignments = [];
+
     /** @var array<int, true> */
     private array $coursesWithGroups = [];
 
@@ -27,6 +30,7 @@ final class CourseMetadata
     /**
      * @param array<int, \stdClass> $categories
      * @param list<string> $teacherRoles
+     * @param list<string> $listingRoles roles written to the roles listing
      * @param array<string, string> $sources field => source, e.g. ['semester' => 'category_level:3']
      */
     public function __construct(
@@ -36,7 +40,8 @@ final class CourseMetadata
         private string $teacherIdField,
         private array $sources,
         private Logger $logger,
-        private bool $excludeSiteAdmins = true
+        private bool $excludeSiteAdmins = true,
+        private array $listingRoles = []
     ) {
     }
 
@@ -79,6 +84,16 @@ final class CourseMetadata
         return $this->teachers[$courseId] ?? [];
     }
 
+    /**
+     * People with one of the listing roles in the course, one entry per person and role.
+     *
+     * @return list<array{role:string, rolename:string, id:string, name:string, email:string}>
+     */
+    public function roleAssignments(int $courseId): array
+    {
+        return $this->roleAssignments[$courseId] ?? [];
+    }
+
     /** Category names from the top level down, e.g. "Facultad / Carrera / Semestre". */
     public function categoryPath(int $categoryId): string
     {
@@ -108,7 +123,8 @@ final class CourseMetadata
             }
         }
 
-        [$roleSql, $roleParams] = $this->database->get_in_or_equal($this->teacherRoles, SQL_PARAMS_NAMED, 'r');
+        $roles = array_values(array_unique(array_merge($this->teacherRoles, $this->listingRoles)));
+        [$roleSql, $roleParams] = $this->database->get_in_or_equal($roles, SQL_PARAMS_NAMED, 'r');
         [$courseSql, $courseParams] = $this->database->get_in_or_equal($courseIds, SQL_PARAMS_NAMED, 'c');
 
         $nameFields = \core_user\fields::for_name()->get_sql('u', false, '', '', false)->selects;
@@ -124,7 +140,8 @@ final class CourseMetadata
             $idSelect = ', u.' . $this->teacherIdField . ' AS teacheridvalue';
         }
 
-        $sql = "SELECT ra.id AS raid, ctx.instanceid AS courseid, u.id AS userid, u.email, {$nameFields}
+        $sql = "SELECT ra.id AS raid, ctx.instanceid AS courseid, u.id AS userid, u.email, {$nameFields},
+                       r.id AS roleid, r.shortname AS roleshortname, r.name AS rolename, r.sortorder AS rolesortorder
                        {$idSelect}
                   FROM {role_assignments} ra
                   JOIN {role} r ON r.id = ra.roleid
@@ -132,10 +149,15 @@ final class CourseMetadata
                   JOIN {user} u ON u.id = ra.userid AND u.deleted = 0
                   {$idJoin}
                  WHERE r.shortname {$roleSql} AND ctx.instanceid {$courseSql}
-              ORDER BY ctx.instanceid, u.lastname, u.firstname, u.id";
+              ORDER BY ctx.instanceid, r.sortorder, u.lastname, u.firstname, u.id";
         $params = array_merge(['contextlevel' => CONTEXT_COURSE], $roleParams, $courseParams, $idParams);
 
         $seen = [];
+        $seenRoles = [];
+        $teacherRoles = array_flip($this->teacherRoles);
+        $listingRoles = array_flip($this->listingRoles);
+        $roleNames = [];
+        $teachersByCourse = [];
         $siteAdmins = [];
         if ($this->excludeSiteAdmins) {
             global $CFG;
@@ -147,20 +169,69 @@ final class CourseMetadata
         try {
             foreach ($records as $record) {
                 $courseId = (int) $record->courseid;
-                $key = $courseId . ':' . (int) $record->userid;
-                if (isset($seen[$key]) || isset($siteAdmins[(int) $record->userid])) {
+                $userId = (int) $record->userid;
+                if (isset($siteAdmins[$userId])) {
                     continue;
                 }
-                $seen[$key] = true;
-                $this->teachers[$courseId][] = [
+                $person = [
                     'id' => trim((string) ($record->teacheridvalue ?? '')),
                     'name' => trim(fullname($record)),
                     'email' => trim((string) $record->email),
+                    'lastname' => (string) $record->lastname,
+                    'firstname' => (string) $record->firstname,
+                    'userid' => $userId,
                 ];
+                $shortname = (string) $record->roleshortname;
+
+                if (isset($teacherRoles[$shortname]) && !isset($seen[$courseId . ':' . $userId])) {
+                    $seen[$courseId . ':' . $userId] = true;
+                    $teachersByCourse[$courseId][] = $person;
+                }
+                $roleKey = $courseId . ':' . $userId . ':' . $shortname;
+                if (isset($listingRoles[$shortname]) && !isset($seenRoles[$roleKey])) {
+                    $seenRoles[$roleKey] = true;
+                    if (!isset($roleNames[$shortname])) {
+                        $roleNames[$shortname] = role_get_name((object) [
+                            'id' => (int) $record->roleid,
+                            'name' => (string) $record->rolename,
+                            'shortname' => $shortname,
+                        ], null, ROLENAME_ORIGINAL);
+                    }
+                    $this->roleAssignments[$courseId][] = [
+                        'role' => $shortname,
+                        'rolename' => $roleNames[$shortname],
+                        'id' => $person['id'],
+                        'name' => $person['name'],
+                        'email' => $person['email'],
+                    ];
+                }
             }
         } finally {
             $records->close();
         }
+
+        // Teachers in a stable order (surname, first name) whatever their roles' order.
+        foreach ($teachersByCourse as $courseId => $people) {
+            usort($people, static fn (array $a, array $b): int =>
+                [$a['lastname'], $a['firstname'], $a['userid']] <=> [$b['lastname'], $b['firstname'], $b['userid']]);
+            $this->teachers[$courseId] = array_map(static fn (array $p): array => [
+                'id' => $p['id'],
+                'name' => $p['name'],
+                'email' => $p['email'],
+            ], $people);
+        }
+    }
+
+    /** Teacher id used in the .mbz name: the first teacher that has one, or ''. */
+    public function primaryTeacherId(int $courseId): string
+    {
+        foreach ($this->teachers($courseId) as $teacher) {
+            if ($teacher['id'] !== '') {
+                return $teacher['id'];
+            }
+        }
+
+        return '';
     }
 
     /**

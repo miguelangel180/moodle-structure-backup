@@ -109,7 +109,8 @@ final class Application
                     'semester' => $this->config->semesterSource,
                 ],
                 $logger,
-                $this->config->excludeSiteAdmins
+                $this->config->excludeSiteAdmins,
+                $this->config->roleListingRoles
             );
             $metadata->load($selection->courses);
 
@@ -189,8 +190,13 @@ final class Application
                     continue;
                 }
 
+                $teacherId = $this->config->teacherIdInFilename
+                    ? $metadata->primaryTeacherId($courseId) : '';
                 $jobs[] = [
                     'course' => $course,
+                    // Sanitized like the rest of the name; empty when the course has no teacher id.
+                    'filename_base' => $sanitizer->sanitize((string) $course->fullname) .
+                        ($teacherId !== '' ? '_' . $sanitizer->sanitize($teacherId) : ''),
                     'courseid' => $courseId,
                     'relative' => $relativeDirectory,
                     'hasgroups' => $metadata->hasGroups($courseId),
@@ -234,6 +240,25 @@ final class Application
                 'listado_cursos_' . $runTimestamp . ($dryRun ? '_dry-run' : '') . '.csv'
             );
             $listing->write($listingPath, $this->config->fileMode);
+            if ($this->config->roleListingRoles !== []) {
+                $rolesPath = Filesystem::uniqueFilePath(
+                    dirname($listingPath),
+                    'listado_roles_' . $runTimestamp . ($dryRun ? '_dry-run' : '') . '.csv'
+                );
+                $roleRows = RoleListing::write(
+                    $rolesPath,
+                    $selection->courses,
+                    $metadata,
+                    $listing,
+                    $this->config->listingDelimiter,
+                    $this->config->fileMode
+                );
+                $logger->info('Listado de roles por curso.', [
+                    'file' => $rolesPath,
+                    'rows' => $roleRows,
+                    'roles' => implode(',', $this->config->roleListingRoles),
+                ]);
+            }
 
             if ($this->failures !== []) {
                 $logger->separator('CURSOS FALLIDOS');
@@ -247,10 +272,12 @@ final class Application
                 $state->finishRun();
             }
             $logger->info('Proceso finalizado.', ['log' => $logger->path()]);
+            $this->logDuration($logger, $startedAt);
 
             return $summary->failures() > 0 ? 2 : 0;
         } catch (Throwable $exception) {
             $logger->error('El proceso terminó por un error global.', ['error' => $exception->getMessage()]);
+            $this->logDuration($logger, $startedAt);
             if ($this->config->verboseErrors) {
                 $logger->error('Traza de diagnóstico.', ['trace' => $exception->getTraceAsString()]);
             }
@@ -273,7 +300,7 @@ final class Application
         foreach ($jobs as $index => $job) {
             $course = $job['course'];
             $directory = $this->runRoot . DIRECTORY_SEPARATOR . $job['relative'];
-            $filename = $sanitizer->sanitize((string) $course->fullname) . '_' . date('Ymd_His') . '.mbz';
+            $filename = $job['filename_base'] . '_' . date('Ymd_His') . '.mbz';
             $plannedPath = Filesystem::uniqueFilePath($directory, $filename, $plannedPaths);
             $plannedPaths[$plannedPath] = true;
             $logger->info('Respaldo simulado.', [
@@ -349,7 +376,7 @@ final class Application
                     Filesystem::assertFreeSpace($this->config->backupRoot, $this->config->minimumFreeBytes);
                     Filesystem::assertFreeSpace($moodleTemp, $this->config->minimumFreeBytes);
                     Filesystem::ensureDirectory($directory, $this->config->directoryMode);
-                    $filename = $sanitizer->sanitize((string) $course->fullname) . '_' . date('Ymd_His') . '.mbz';
+                    $filename = $job['filename_base'] . '_' . date('Ymd_His') . '.mbz';
                     $destination = Filesystem::uniqueFilePath($directory, $filename, $reservedPaths);
                     $reservedPaths[$destination] = true;
                 } catch (Throwable $exception) {
@@ -534,6 +561,27 @@ final class Application
             'bytes' => (int) ($previous['bytes'] ?? 0),
             'sha256' => (string) ($previous['sha256'] ?? ''),
             'detail' => $detail,
+        ]);
+    }
+
+    /** Last line of every run: start, end and total time in a readable form. */
+    private function logDuration(LogWriter $logger, float $startedAt): void
+    {
+        $seconds = (int) round(microtime(true) - $startedAt);
+        $parts = [];
+        if ($seconds >= 3600) {
+            $parts[] = intdiv($seconds, 3600) . ' h';
+        }
+        if ($seconds >= 60) {
+            $parts[] = intdiv($seconds % 3600, 60) . ' min';
+        }
+        $parts[] = ($seconds % 60) . ' s';
+        $logger->separator('DURACIÓN');
+        $logger->info('Tiempo de ejecución', [
+            'inicio' => date('Y-m-d H:i:s', (int) $startedAt),
+            'fin' => date('Y-m-d H:i:s'),
+            'duracion_total' => implode(' ', $parts),
+            'segundos' => $seconds,
         ]);
     }
 

@@ -33,6 +33,9 @@ final class Config
     /** @var list<string> */
     public array $teacherRoles;
     public string $teacherIdField;
+    /** @var list<string> */
+    public array $roleListingRoles;
+    public bool $teacherIdInFilename;
     public bool $excludeSiteAdmins;
     public string $semesterSource;
     public string $periodSource;
@@ -97,6 +100,11 @@ final class Config
             'trim',
             explode(',', (string) ($values['TEACHER_ROLES'] ?? 'editingteacher'))
         ), static fn (string $role): bool => $role !== ''));
+        $config->roleListingRoles = array_values(array_filter(array_map(
+            'trim',
+            explode(',', (string) ($values['ROLE_LISTING_ROLES'] ?? 'editingteacher,manager,teacher,profesor_anexo'))
+        ), static fn (string $role): bool => $role !== ''));
+        $config->teacherIdInFilename = self::boolean($values, 'TEACHER_ID_IN_FILENAME', true);
         $config->teacherIdField = trim((string) ($values['TEACHER_ID_FIELD'] ?? 'idnumber'));
         $config->excludeSiteAdmins = self::boolean($values, 'TEACHER_EXCLUDE_SITE_ADMINS', true);
         $config->periodSource = trim((string) ($values['PERIOD_SOURCE'] ?? 'category_level:1'));

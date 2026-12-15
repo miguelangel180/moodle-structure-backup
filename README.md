@@ -94,6 +94,8 @@ Si `bin/backup_courses.php` encuentra la carpeta sin preparar y se ejecuta en un
 | `VERIFY_LEVEL` | `full` | `basic` o `full`; ver *Verificación*. |
 | `WRITE_SHA256` | `true` | Crea `archivo.mbz.sha256`. |
 | `TEACHER_ROLES` | `editingteacher` | Roles que cuentan como profesor en el listado. |
+| `ROLE_LISTING_ROLES` | `editingteacher,manager,teacher,profesor_anexo` | Roles del listado de roles; vacío no lo genera. |
+| `TEACHER_ID_IN_FILENAME` | `true` | Agrega la cédula de un profesor al nombre del `.mbz`. |
 | `TEACHER_ID_FIELD` | `idnumber` | Campo con la cédula: `idnumber`, `username`, `email` o `profile_field:NOMBRE`. |
 | `TEACHER_EXCLUDE_SITE_ADMINS` | `true` | Omite a los administradores del sitio en el listado. |
 | `PERIOD_SOURCE` | `category_level:1` | Origen del periodo académico; ver *Listado general*. |
@@ -238,6 +240,12 @@ Los valores predeterminados corresponden a la estructura `Periodo académico / C
 
 `TEACHER_ID_FIELD` indica dónde está la cédula: `idnumber` (número de ID del perfil), `username`, `email` o `profile_field:NOMBRE_CORTO` para un campo de perfil personalizado. Si el campo no existe, el log lo advierte y la columna queda vacía.
 
+### Listado de roles
+
+Junto al listado de cursos se genera `listado_roles_AAAAMMDD_HHMMSS.csv`, con una fila por persona y rol en cada curso para los roles de `ROLE_LISTING_ROLES`: curso, periodo, carrera, semestre, rol (nombre corto y nombre visible), cédula, nombres, correo, estado del curso y archivo. Una persona con dos roles en el mismo curso aparece dos veces. Solo cuentan los roles asignados dentro del curso; un rol asignado en el sitio o en una categoría no aparece.
+
+Así el listado de cursos conserva exactamente una fila por curso, y sus columnas de profesor solo muestran `TEACHER_ROLES` (por defecto `editingteacher`).
+
 El listado contiene datos personales de los profesores: se crea con `FILE_MODE` y no debe compartirse fuera del equipo responsable.
 
 ## Organización y nombres
@@ -270,6 +278,7 @@ Normalización aplicada:
 - Los paréntesis y demás signos se sustituyen por `_`; un guion rodeado de espacios queda como `-`.
 - Solo quedan letras ASCII sin tildes, números, `_` y `-`. Ejemplo: `Matemática Básica – Paralelo “A”` → `Matematica_Basica-Paralelo_A`.
 - Una categoría hermana cuyo nombre normalizado colisione recibe `_YYYYMMDD_HHMMSS`.
+- Si el curso tiene profesor (`TEACHER_ROLES`) con cédula, se agrega `_CEDULA` antes de la fecha; con varios profesores, la del primero por apellido que la tenga. Ejemplo: `Matematica_Basica-Paralelo_A_1712345678_20261215_013000.mbz`. Sin cédula, el nombre no la incluye.
 - Cada archivo recibe `_YYYYMMDD_HHMMSS.mbz`.
 - Una colisión excepcional del archivo en el mismo segundo recibe además `_2`, `_3`, etc.; nunca se sobrescribe silenciosamente.
 
@@ -317,6 +326,8 @@ Cada ejecución crea un log en `BACKUP_ROOT/LOG_SUBDIRECTORY`. El resumen contie
 | `2` | Lote completado con uno o más cursos fallidos. |
 
 Un archivo de bloqueo dentro de `BACKUP_ROOT` impide dos ejecuciones simultáneas sobre el mismo destino.
+
+El log y la pantalla terminan con la sección `DURACIÓN`: hora de inicio, hora de fin y duración total, por ejemplo `duracion_total=1 h 17 min 12 s`.
 
 Un curso que falla y se va a reintentar se registra como `WARN`. Solo los cursos que quedan fallidos se registran como `ERROR`, y al final del log aparece la sección `CURSOS FALLIDOS` con la causa de cada uno. Para verlos:
 

@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace MoodleStructureBackup;
 
-use RuntimeException;
-
 /**
  * General list of the run's courses: one row per course with its category, period, career, semester,
  * teachers, backup file, size, SHA-256 and verification result.
@@ -106,20 +104,19 @@ final class CourseListing
 
     public function write(string $path, int $fileMode): void
     {
-        $handle = fopen($path, 'wb');
-        if ($handle === false) {
-            throw new RuntimeException("No se puede crear el listado: {$path}");
-        }
-        try {
-            fwrite($handle, "\xEF\xBB\xBF");
-            $this->putRow($handle, array_values(self::COLUMNS));
-            foreach ($this->rows as $row) {
-                $this->putRow($handle, array_values($row));
-            }
-        } finally {
-            fclose($handle);
-        }
-        @chmod($path, $fileMode);
+        CsvWriter::write(
+            $path,
+            array_values(self::COLUMNS),
+            array_map(static fn (array $row): array => array_values($row), array_values($this->rows)),
+            $this->delimiter,
+            $fileMode
+        );
+    }
+
+    /** The course's row, for other listings (file, status, category columns). */
+    public function row(int $courseId): array
+    {
+        return $this->rows[$courseId] ?? [];
     }
 
     /** @return array<string, int> counts per status */
@@ -131,25 +128,6 @@ final class CourseListing
         }
 
         return $counts;
-    }
-
-    /**
-     * @param resource $handle
-     * @param list<string> $values
-     */
-    private function putRow($handle, array $values): void
-    {
-        $values = array_map(static function (string $value): string {
-            $value = str_replace(["\r\n", "\r", "\n"], ' ', $value);
-            // Keep spreadsheet programs from running a cell as a formula.
-            if ($value !== '' && in_array($value[0], ['=', '+', '-', '@'], true) && !is_numeric($value)) {
-                $value = "'" . $value;
-            }
-            return $value;
-        }, $values);
-        if (fputcsv($handle, $values, $this->delimiter, '"', '') === false) {
-            throw new RuntimeException('No se pudo escribir una fila del listado.');
-        }
     }
 
     private function relative(string $path): string
