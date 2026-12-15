@@ -5,6 +5,7 @@ declare(strict_types=1);
 
 use MoodleStructureBackup\Application;
 use MoodleStructureBackup\Config;
+use MoodleStructureBackup\Setup;
 
 if (PHP_SAPI !== 'cli') {
     fwrite(STDERR, "Este programa solo puede ejecutarse desde CLI.\n");
@@ -62,6 +63,41 @@ foreach ($argv as $argument) {
 
 try {
     $config = Config::fromFile($envPath);
+
+    // Before loading Moodle: make sure BACKUP_ROOT is ready, and offer to prepare it.
+    $setup = new Setup($config, $projectRoot);
+    $interactive = Setup::isInteractive();
+    if (!$setup->isReady() && !$interactive) {
+        // In cron, create what this user can create (as in earlier versions) before giving up.
+        try {
+            $setup->createAsCurrentUser();
+        } catch (Throwable) {
+            // Reported just below.
+        }
+    }
+    if (!$setup->isReady()) {
+        if (!$interactive) {
+            throw new RuntimeException(
+                "La carpeta de respaldos no existe o no tiene permisos de escritura: {$config->backupRoot}. " .
+                'Prepárala con: sudo php ' . $projectRoot . '/bin/setup.php' .
+                ($envPath !== $projectRoot . '/.env_respaldos' ? ' --env=' . $envPath : '')
+            );
+        }
+        fwrite(STDOUT, "La carpeta de respaldos no está lista: {$config->backupRoot}\n");
+        if ($setup->run() !== 0 || !$setup->isReady()) {
+            exit(1);
+        }
+    }
+    if (Setup::isRoot() && $setup->webUser()['user'] !== 'root') {
+        if ($interactive) {
+            if (!$setup->confirmRunAsRoot()) {
+                exit(1);
+            }
+        } else {
+            fwrite(STDERR, "[AVISO] Ejecución como root; se recomienda sudo -u " . $setup->webUser()['user'] . ".\n");
+        }
+    }
+
     define('CLI_SCRIPT', true);
     require $config->moodleRoot . '/config.php';
 

@@ -41,28 +41,32 @@ Ubica el proyecto fuera del directorio público del servidor web. Ejemplo:
 sudo git clone https://github.com/miguelangel180/moodle-structure-backup.git /opt/moodle-structure-backup
 cd /opt/moodle-structure-backup
 sudo cp .env_respaldos.example .env_respaldos
-sudo chown -R root:www-data /opt/moodle-structure-backup
-sudo chmod 0750 /opt/moodle-structure-backup /opt/moodle-structure-backup/bin
-sudo chmod 0750 /opt/moodle-structure-backup/bin/backup_courses.php
-sudo chmod 0640 /opt/moodle-structure-backup/.env_respaldos
 ```
 
 Edita `/opt/moodle-structure-backup/.env_respaldos` y configura como mínimo:
 
 ```ini
 MOODLE_ROOT="/var/www/moodle"
-BACKUP_ROOT="/srv/backups/moodle/plataforma1"
+BACKUP_ROOT="/srv/backups/moodle/arquitectura"
 ```
 
 `MOODLE_ROOT` debe ser el directorio que contiene `config.php`. En instalaciones recientes con un directorio público separado, el script cargará después las rutas reales desde `$CFG`.
 
-Prepara el destino:
+Prepara la carpeta de respaldos con el asistente interactivo:
 
 ```bash
-sudo mkdir -p /srv/backups/moodle/plataforma1
-sudo chown www-data:www-data /srv/backups/moodle/plataforma1
-sudo chmod 0750 /srv/backups/moodle/plataforma1
+sudo php bin/setup.php
 ```
+
+El asistente lee `.env_respaldos`, detecta el usuario de Moodle (el dueño de `moodledata`, normalmente `www-data`), muestra lo que va a hacer y pide confirmación. Luego:
+
+- crea `BACKUP_ROOT` y sus subcarpetas `_logs`, `_listados` y `_estado`, con ese usuario como dueño y `DIRECTORY_MODE`;
+- deja `.env_respaldos` como `root:www-data 0640` y el proyecto legible solo para ese grupo;
+- avisa si alguna carpeta superior impide el paso al usuario de Moodle o si falta la extensión `pcntl` o `posix`.
+
+No carga Moodle, así que ejecutarlo como root no deja archivos de root en `moodledata`. Para otra plataforma: `sudo php bin/setup.php --env=/etc/moodle-respaldos/otra.env`. Con `--yes` acepta los valores detectados sin preguntar.
+
+Si `bin/backup_courses.php` encuentra la carpeta sin preparar y se ejecuta en una terminal, ofrece el mismo asistente; en cron termina con un error que indica el comando. Si se ejecuta como root, pide confirmación en la terminal y en cron muestra un aviso, porque Moodle escribe temporales en `moodledata` que deben quedar del usuario de Moodle.
 
 ## Configuración
 
@@ -83,7 +87,7 @@ sudo chmod 0750 /srv/backups/moodle/plataforma1
 | `DIRECTORY_MODE` | `0750` | Permisos de directorios. |
 | `FILE_MODE` | `0640` | Permisos de `.mbz` y logs. |
 | `RUN_SUBDIRECTORY` | `true` | Cada ejecución crea su propio directorio `PREFIJO_AAAAMMDD_HHMMSS` dentro de `BACKUP_ROOT`. |
-| `RUN_DIRECTORY_PREFIX` | `Respaldo` | Prefijo de ese directorio. |
+| `RUN_DIRECTORY_PREFIX` | vacío | Prefijo de ese directorio; vacío usa el nombre de la última carpeta de `BACKUP_ROOT` (`arquitectura_AAAAMMDD_HHMMSS`). |
 | `MAX_PARALLEL` | `2` | Cursos respaldados al mismo tiempo, cada uno en su propio proceso. |
 | `COURSE_TIMEOUT_SECONDS` | `7200` | Tiempo máximo por curso; `0` lo desactiva. |
 | `RETRY_FAILED` | `1` | Reintentos de cada curso fallido al final del lote. |
@@ -204,7 +208,7 @@ Además, si el respaldo contiene menos actividades que el curso (por ejemplo, un
 Con `WRITE_SHA256=true`, cada respaldo tiene a su lado `archivo.mbz.sha256` en el formato de `sha256sum`. Para comprobar después todos los archivos, por ejemplo tras copiarlos a otro servidor:
 
 ```bash
-cd /srv/backups/moodle/plataforma1
+cd /srv/backups/moodle/arquitectura
 find . -name '*.mbz.sha256' -execdir sha256sum -c {} +
 ```
 
@@ -242,14 +246,14 @@ Si se procesa la categoría padre `Julio a Diciembre 2026`, un resultado posible
 
 ```text
 BACKUP_ROOT/
-├── Respaldo_20260828_231500/
+├── arquitectura_20260828_231500/
 │   ├── listado_cursos_20260828_231500.csv
 │   └── Julio_a_Diciembre_2026/
 │       └── Ingenieria_en_Sistemas/
 │           └── Primer_Semestre/
 │               ├── Matematica_Basica-Paralelo_A_20260828_231530.mbz
 │               └── Matematica_Basica-Paralelo_A_20260828_231530.mbz.sha256
-├── Respaldo_20260904_013000/        (siguiente ejecución)
+├── arquitectura_20260904_013000/        (siguiente ejecución)
 ├── _listados/                       (listados de --dry-run)
 ├── _estado/
 │   └── estado.json
@@ -269,7 +273,7 @@ Normalización aplicada:
 - Cada archivo recibe `_YYYYMMDD_HHMMSS.mbz`.
 - Una colisión excepcional del archivo en el mismo segundo recibe además `_2`, `_3`, etc.; nunca se sobrescribe silenciosamente.
 
-Cada ejecución escribe en un directorio nuevo `Respaldo_AAAAMMDD_HHMMSS`, con la fecha y hora de inicio, así que ejecutar dos veces nunca mezcla archivos. `--resume` continúa en el directorio de la ejecución que reanuda. Con `RUN_SUBDIRECTORY=false` se vuelve al comportamiento anterior: el árbol de categorías directamente en `BACKUP_ROOT`.
+Cada ejecución escribe en un directorio nuevo con el nombre de la última carpeta de `BACKUP_ROOT` y la fecha y hora de inicio (por ejemplo `arquitectura_20261215_013000`), así que ejecutar dos veces nunca mezcla archivos. `--resume` continúa en el directorio de la ejecución que reanuda. Con `RUN_SUBDIRECTORY=false` se vuelve al comportamiento anterior: el árbol de categorías directamente en `BACKUP_ROOT`.
 
 Al seleccionar una categoría padre, la primera carpeta dentro del directorio de la ejecución es esa categoría. No se anteponen ancestros externos al alcance solicitado.
 
@@ -317,7 +321,7 @@ Un archivo de bloqueo dentro de `BACKUP_ROOT` impide dos ejecuciones simultánea
 Un curso que falla y se va a reintentar se registra como `WARN`. Solo los cursos que quedan fallidos se registran como `ERROR`, y al final del log aparece la sección `CURSOS FALLIDOS` con la causa de cada uno. Para verlos:
 
 ```bash
-grep -A200 "CURSOS FALLIDOS" /srv/backups/moodle/plataforma1/_logs/respaldo_moodle_AAAAMMDD_HHMMSS.log
+grep -A200 "CURSOS FALLIDOS" /srv/backups/moodle/arquitectura/_logs/respaldo_moodle_AAAAMMDD_HHMMSS.log
 ```
 
 Las salidas de PHP de cada proceso de curso no se mezclan en el log: el proceso principal copia los mensajes de cada curso al terminarlo. Si un proceso muere sin resultado, el log incluye las últimas líneas que escribió.

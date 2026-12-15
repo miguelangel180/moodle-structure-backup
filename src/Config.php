@@ -77,7 +77,12 @@ final class Config
         $config->minimumFreeBytes = self::nonNegativeInt($values, 'MINIMUM_FREE_SPACE_MB', 0) * 1024 * 1024;
         $config->maximumNameLength = self::boundedInt($values, 'MAXIMUM_NAME_LENGTH', 180, 40, 220);
         $config->runSubdirectory = self::boolean($values, 'RUN_SUBDIRECTORY', true);
-        $config->runDirectoryPrefix = trim((string) ($values['RUN_DIRECTORY_PREFIX'] ?? 'Respaldo'));
+        // Empty prefix (default): the run directory takes the name of BACKUP_ROOT's last folder,
+        // e.g. BACKUP_ROOT=/srv/backups/moodle/arquitectura -> arquitectura_20261215_013000.
+        $config->runDirectoryPrefix = trim((string) ($values['RUN_DIRECTORY_PREFIX'] ?? ''));
+        if ($config->runDirectoryPrefix === '') {
+            $config->runDirectoryPrefix = (new PathSanitizer(60))->sanitize(basename(rtrim($config->backupRoot, '/')));
+        }
         if (!preg_match('/^[A-Za-z0-9_\-]{1,60}$/', $config->runDirectoryPrefix)) {
             throw new InvalidArgumentException(
                 'RUN_DIRECTORY_PREFIX solo puede contener letras sin tildes, números, guion y guion bajo.'
